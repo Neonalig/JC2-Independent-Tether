@@ -39,5 +39,10 @@ int main()
     if (jc2::PausePair({&sentinel, 2}, &vtable).wire || tether.life != 20 || attempt.life != 20)
         return 5;
 
+    attempt.endpointsBegin = reinterpret_cast<const std::byte*>(UINTPTR_MAX - jc2::kEndpointSize + 1);
+    attempt.endpointsEnd = reinterpret_cast<const std::byte*>(jc2::kEndpointSize);
+    if (attempt.IsLivePair() || jc2::FindLivePair({&sentinel, 2}, &vtable) != &oldNode)
+        return 6;
+
     return 0;
 }

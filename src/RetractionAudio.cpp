@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <cwchar>
 
@@ -87,6 +89,11 @@ std::array<char, kGrappleProjectSize> ReadGrappleProject()
     constexpr char header[] = "FEV1\0\0;\0\x34\x05\0\0\x54\x06\0\0\x0a\0\0\0Parachute";
     if (!loaded || std::memcmp(project.data(), header, sizeof(header)) != 0)
         return {};
+    std::uint64_t fingerprint = 0xcbf29ce484222325;
+    for (const unsigned char value : project)
+        fingerprint = (fingerprint ^ value) * 0x100000001b3;
+    if (fingerprint != 0x8052724a4fea8248)
+        return {};
 
     // Rename the project in memory. Its stock events and wave-bank references stay intact.
     std::memcpy(project.data() + sizeof(header) - sizeof(kReelProject), kReelProject, sizeof(kReelProject));
@@ -148,6 +155,8 @@ bool PlayRetractionAudio(void* eventSystem, const Point& position, float strain,
     }
     if (!eventSystem)
         return strain < 0.0f && !snapped;
+    if (!std::isfinite(strain))
+        strain = -1.0f;
     if (!reel && strain < 0.0f && !snapped)
     {
         lostReel = false;

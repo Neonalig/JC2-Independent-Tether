@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cwchar>
 #include <cstring>
+#include <limits>
 
 namespace
 {
@@ -41,7 +42,7 @@ using NativeAnimationEvent = void(__thiscall*)(void*, const void*, const void*);
 
 BYTE* image;
 HANDLE logFile = INVALID_HANDLE_VALUE;
-bool loggingEnabled = true;
+bool loggingEnabled = false;
 bool retractionEnabled = true;
 bool initialTug = true;
 float retractSpeed = 12.0f;
@@ -99,7 +100,8 @@ enum Trace : LONG
     LocalImpact = 1 << 3,
     Overlap = 1 << 4,
     WaitingForLayers = 1 << 5,
-    MissingGrappleAudio = 1 << 6
+    MissingGrappleAudio = 1 << 6,
+    InvalidAnchor = 1 << 7
 };
 
 BYTE* Address(std::uint32_t virtualAddress)
@@ -163,7 +165,7 @@ void LoadSettings()
     initialTug = GetPrivateProfileIntW(L"Tether", L"InitialTug", 1, path) != 0;
     retractSpeed = ReadTetherFloat(path, L"RetractionSpeed", 12.0f, 0.25f, 40.0f);
     retractStrength = ReadTetherFloat(path, L"RetractionStrength", 1.0f, 0.1f, 4.0f);
-    loggingEnabled = GetPrivateProfileIntW(L"Tether", L"Logging", 1, path) != 0;
+    loggingEnabled = GetPrivateProfileIntW(L"Tether", L"Logging", 0, path) != 0;
     if (loggingEnabled && wcscpy_s(filename, capacity, L"JC2IndependentTether.log") == 0)
     {
         logFile = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
@@ -171,45 +173,25 @@ void LoadSettings()
     }
 }
 
-// These call sites are installed by the ASI loader before gameplay starts.
-template <std::size_t Count>
-bool RedirectCalls(const std::uint32_t (&sites)[Count], std::uint32_t original, const void* replacement)
+bool RedirectCall(std::uint32_t site, std::uint32_t original, const void* replacement)
 {
-    DWORD previous[Count]{};
-    for (const auto site : sites)
-    {
-        const auto* instruction = Address(site);
-        std::int32_t displacement{};
-        std::memcpy(&displacement, instruction + 1, sizeof(displacement));
-        if (*instruction != 0xe8 || site + 5 + displacement != original)
-            return false;
-    }
-
-    std::size_t opened = 0;
-    for (; opened < Count; ++opened)
-    {
-        if (!VirtualProtect(Address(sites[opened]), 5, PAGE_EXECUTE_READWRITE, &previous[opened]))
-            break;
-    }
-    const bool ready = opened == Count;
-    if (ready)
-    {
-        for (const auto site : sites)
-        {
-            auto* instruction = Address(site);
-            const auto displacement = reinterpret_cast<std::uintptr_t>(replacement) -
-                                      reinterpret_cast<std::uintptr_t>(instruction + 5);
-            std::memcpy(instruction + 1, &displacement, sizeof(displacement));
-            FlushInstructionCache(GetCurrentProcess(), instruction, 5);
-        }
-    }
-    while (opened)
-    {
-        --opened;
-        DWORD ignored{};
-        VirtualProtect(Address(sites[opened]), 5, previous[opened], &ignored);
-    }
-    return ready;
+    auto* instruction = Address(site);
+    const auto operand = reinterpret_cast<std::uintptr_t>(instruction + 1);
+    const LONG expected = static_cast<LONG>(original - (site + 5));
+    if (operand % alignof(LONG) || *instruction != 0xe8 || Field<LONG>(instruction, 1) != expected)
+        return false;
+    DWORD previous{};
+    if (!VirtualProtect(instruction, 5, PAGE_EXECUTE_READWRITE, &previous))
+        return false;
+    const LONG displacement = static_cast<LONG>(reinterpret_cast<std::uintptr_t>(replacement) -
+                                                reinterpret_cast<std::uintptr_t>(instruction + 5));
+    const bool installed = InterlockedCompareExchange(reinterpret_cast<volatile LONG*>(operand),
+                                                      displacement, expected) == expected;
+    if (installed)
+        FlushInstructionCache(GetCurrentProcess(), instruction, 5);
+    DWORD ignored{};
+    VirtualProtect(instruction, 5, previous, &ignored);
+    return installed;
 }
 
 struct KeyBinding
@@ -217,6 +199,16 @@ struct KeyBinding
     unsigned key;
     unsigned action;
 };
+
+int BindingCount(const KeyBinding* begin, const KeyBinding* end)
+{
+    const auto first = reinterpret_cast<std::uintptr_t>(begin);
+    const auto last = reinterpret_cast<std::uintptr_t>(end);
+    if (!first || first % alignof(KeyBinding) || first >= last || (last - first) % sizeof(KeyBinding) ||
+        last - first > 1024 * sizeof(KeyBinding))
+        return 0;
+    return static_cast<int>((last - first) / sizeof(KeyBinding));
+}
 
 void SeedRetractBinding()
 {
@@ -226,7 +218,8 @@ void SeedRetractBinding()
     auto* bindings = devices + 0x168;
     const auto* begin = Field<const KeyBinding*>(bindings, 4);
     const auto* end = Field<const KeyBinding*>(bindings, 8);
-    if (!begin || begin >= end || end - begin > 1024)
+    const int count = BindingCount(begin, end);
+    if (!count || count == 1024)
         return;
 
     static volatile LONG considered;
@@ -249,7 +242,10 @@ void SeedRetractBinding()
     reinterpret_cast<Append>(Address(0x982820))(bindings, &fallback);
     begin = Field<const KeyBinding*>(bindings, 4);
     end = Field<const KeyBinding*>(bindings, 8);
-    reinterpret_cast<Sort>(Address(0x548e60))(begin, end, static_cast<int>(end - begin));
+    const int updatedCount = BindingCount(begin, end);
+    if (updatedCount != count + 1)
+        return;
+    reinterpret_cast<Sort>(Address(0x548e60))(begin, end, updatedCount);
     if (auto* events = Field<void*>(Address(0x118fb78)))
     {
         using Send = void(__thiscall*)(void*, const void*, const void*);
@@ -531,6 +527,59 @@ unsigned MovementState(const void* character)
 
 using jc2::Point;
 
+const void* NativeMethod(const void* object, unsigned slot)
+{
+    if (!object)
+        return nullptr;
+    const auto* table = Field<const BYTE*>(object);
+    MEMORY_BASIC_INFORMATION region{};
+    if (!VirtualQuery(table, &region, sizeof(region)) || region.AllocationBase != image ||
+        region.State != MEM_COMMIT || region.Protect != PAGE_READONLY)
+        return nullptr;
+    const auto* method = Field<const void*>(table, slot);
+    if (!VirtualQuery(method, &region, sizeof(region)) || region.AllocationBase != image ||
+        region.State != MEM_COMMIT || region.Protect != PAGE_EXECUTE_READ)
+        return nullptr;
+    return method;
+}
+
+bool HasPositionSource(const void* endpoint)
+{
+    __try
+    {
+        const auto* object = Field<const void*>(endpoint);
+        if (object && !NativeMethod(object, 8))
+            return false;
+        const auto* bodyReference = Field<const void*>(endpoint, 0x24);
+        if (bodyReference && Field<LONG>(bodyReference, 4) > 0)
+            return NativeMethod(Field<const void*>(endpoint, 0x20), 0x38) != nullptr;
+        if (object)
+            return true;
+        const auto* worldReference = Field<const void*>(endpoint, 0x58);
+        return !worldReference || Field<LONG>(worldReference, 4) <= 0 ||
+               NativeMethod(Field<const void*>(endpoint, 0x54), 8) != nullptr;
+    }
+    __except (jc2::AccessFault(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+    {
+        return false;
+    }
+}
+
+bool ReadEndpointPosition(const void* endpoint, Point& result)
+{
+    if (HasPositionSource(endpoint))
+    {
+        constexpr float unset = std::numeric_limits<float>::quiet_NaN();
+        result = {unset, unset, unset};
+        using Position = Point*(__thiscall*)(const void*, Point*);
+        reinterpret_cast<Position>(Address(0x5eb3f0))(endpoint, &result);
+        if (std::isfinite(result.x) && std::isfinite(result.y) && std::isfinite(result.z))
+            return true;
+    }
+    LogOnce(InvalidAnchor, "Skipped an optional wire update because its native anchor was invalid.\r\n");
+    return false;
+}
+
 struct FirstAnchorContact
 {
     const void* wire;
@@ -578,12 +627,13 @@ void UpdateWirePreview(const jc2::Player& player)
         const auto* wire = static_cast<const jc2::Wire*>(parkedAnchor.wire);
         if (wire->IsLivePair())
         {
-            using EndpointPosition = Point*(__thiscall*)(const void*, Point*);
-            const auto position = reinterpret_cast<EndpointPosition>(Address(0x5eb3f0));
-            next.device = player.device;
-            next.wallWire = ActiveWire(player.device);
-            position(wire->endpointsBegin, &next.points[0]);
-            position(wire->endpointsBegin + jc2::kEndpointSize, &next.points[1]);
+            const auto* endpoints = wire->endpointsBegin;
+            if (ReadEndpointPosition(endpoints, next.points[0]) &&
+                ReadEndpointPosition(endpoints + jc2::kEndpointSize, next.points[1]))
+            {
+                next.device = player.device;
+                next.wallWire = ActiveWire(player.device);
+            }
         }
     }
     AcquireSRWLockExclusive(&previewLock);
@@ -592,7 +642,7 @@ void UpdateWirePreview(const jc2::Player& player)
 }
 
 SRWLOCK retractionLock = SRWLOCK_INIT;
-const jc2::Wire* retractWire{};
+std::atomic<const jc2::Wire*> retractWire{};
 const std::byte* retractEndpoints{};
 jc2::Retraction retraction;
 float retractLimit{};
@@ -602,32 +652,44 @@ std::atomic<bool> retractSnap{false};
 
 float* NativeLengthLimit(void* module)
 {
-    const auto* data = Field<const void*>(module, 4);
-    if (!data || Field<const void*>(data) != Address(0xfae41c))
+    __try
+    {
+        const auto* data = Field<const void*>(module, 4);
+        if (!data || Field<const void*>(data) != Address(0xfae41c))
+            return nullptr;
+        const auto* commands = Field<const unsigned*>(data, 0x34);
+        auto* parameters = Field<float*>(data, 0x28);
+        // CGrapplingConstraintModule builds two pivots, a linear axis, then its length limit.
+        if (!commands || !parameters || reinterpret_cast<std::uintptr_t>(parameters) % alignof(LONG) ||
+            Field<unsigned>(data, 0x38) < 6 || Field<unsigned>(data, 0x2c) < 4 ||
+            commands[0] != 1 || commands[1] != 2 || commands[2] != 5 ||
+            commands[3] != 0 || commands[4] != 0x10 || commands[5] != 0)
+            return nullptr;
+        auto* limit = parameters + 13;
+        MEMORY_BASIC_INFORMATION region{};
+        if (!VirtualQuery(limit, &region, sizeof(region)) || region.State != MEM_COMMIT ||
+            (region.Protect != PAGE_READWRITE && region.Protect != PAGE_WRITECOPY))
+            return nullptr;
+        return limit;
+    }
+    __except (jc2::AccessFault(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+    {
         return nullptr;
-    const auto* commands = Field<const unsigned*>(data, 0x34);
-    auto* parameters = Field<float*>(data, 0x28);
-    // CGrapplingConstraintModule builds two pivots, a linear axis, then its length limit.
-    if (!commands || !parameters || Field<unsigned>(data, 0x38) < 6 ||
-        Field<unsigned>(data, 0x2c) < 4 ||
-        commands[0] != 1 || commands[1] != 2 || commands[2] != 5 ||
-        commands[3] != 0 || commands[4] != 0x10 || commands[5] != 0)
-        return nullptr;
-    return parameters + 13;
+    }
 }
 
 void UpdateRetraction(jc2::Wire* wire, float dt)
 {
-    if (wire != retractWire || wire->endpointsBegin != retractEndpoints ||
-        !wire->IsLivePair() || !(dt > 0))
-        return;
-    using EndpointPosition = Point*(__thiscall*)(const void*, Point*);
-    const auto position = reinterpret_cast<EndpointPosition>(Address(0x5eb3f0));
     const auto* first = wire->endpointsBegin;
+    if (first != retractEndpoints || !wire->IsLivePair() || !std::isfinite(dt) || !(dt > 0))
+        return;
     const auto* second = first + jc2::kEndpointSize;
     Point a{}, b{};
-    position(first, &a);
-    position(second, &b);
+    if (!ReadEndpointPosition(first, a) || !ReadEndpointPosition(second, b))
+    {
+        retractSound.store(-1.0f);
+        return;
+    }
     const float x = a.x - b.x;
     const float y = a.y - b.y;
     const float z = a.z - b.z;
@@ -703,18 +765,21 @@ void __fastcall WireTick(void* wire, void*, float dt, void* bounds)
 {
     using NativeWireTick = void(__thiscall*)(void*, float, void*);
     auto* tether = static_cast<jc2::Wire*>(wire);
-    const bool wasLive = retractionEnabled && tether->IsLivePair();
+    const bool wasLive = retractionEnabled && tether == retractWire.load() && tether->IsLivePair();
     reinterpret_cast<NativeWireTick>(nextWireTick)(wire, dt, bounds);
-    if (retractionEnabled && TryAcquireSRWLockExclusive(&retractionLock))
+    if (retractionEnabled && tether == retractWire.load() && TryAcquireSRWLockExclusive(&retractionLock))
     {
-        if (wasLive && tether == retractWire && !tether->IsLivePair() && retractionStarted)
+        if (tether == retractWire.load())
         {
-            LogStockRetractionEnd("during the wire update");
-            retractionStarted = false;
-            retractSound.store(-1.0f);
+            if (wasLive && !tether->IsLivePair() && retractionStarted)
+            {
+                LogStockRetractionEnd("during the wire update");
+                retractionStarted = false;
+                retractSound.store(-1.0f);
+            }
+            else
+                UpdateRetraction(tether, dt);
         }
-        else
-            UpdateRetraction(tether, dt);
         ReleaseSRWLockExclusive(&retractionLock);
     }
     if (!wallShotAction.load() || !TryAcquireSRWLockShared(&previewLock))
@@ -843,8 +908,9 @@ const char* AnchorKind(const void* object)
         using ClassToken = const void*(__cdecl*)();
         using IsClass = bool(__thiscall*)(const void*, const void*);
         const auto* component = static_cast<const BYTE*>(object) + 4;
-        const auto* table = Field<const void*>(component);
-        const auto isClass = Field<IsClass>(table, 8);
+        const auto isClass = reinterpret_cast<IsClass>(NativeMethod(component, 8));
+        if (!isClass)
+            return "unknown object";
         if (isClass(component, reinterpret_cast<ClassToken>(Address(0x5265b0))()))
             return "vehicle";
         if (isClass(component, reinterpret_cast<ClassToken>(Address(0x56aec0))()))
@@ -1043,19 +1109,23 @@ bool __fastcall MovementEvent(void* layer, void*, const void* event)
 
 Callback EventCallback(const void* character, unsigned offset, void* replacement, void** next)
 {
-    const auto* layer = Field<const void*>(character, offset);
-    const auto* slot = layer ? Field<const void*>(layer) : nullptr;
-    const auto base = reinterpret_cast<std::uintptr_t>(image);
-    const auto location = reinterpret_cast<std::uintptr_t>(slot) - base;
-    if (!slot || location >= kImageSize - sizeof(void*))
+    __try
+    {
+        const auto* layer = Field<const void*>(character, offset);
+        const auto* method = NativeMethod(layer, 0);
+        if (!method)
+            return {};
+        const auto base = reinterpret_cast<std::uintptr_t>(image);
+        const auto location = reinterpret_cast<std::uintptr_t>(Field<const void*>(layer)) - base;
+        const auto target = reinterpret_cast<std::uintptr_t>(method) - base;
+        if (location >= kImageSize - sizeof(void*) || location % alignof(void*))
+            return {};
+        return {"Hook hit event", kPreferredBase + location, kPreferredBase + target, replacement, next};
+    }
+    __except (jc2::AccessFault(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+    {
         return {};
-    const auto* method = Field<const void*>(slot);
-    const auto target = reinterpret_cast<std::uintptr_t>(method) - base;
-    MEMORY_BASIC_INFORMATION region{};
-    if (target >= kImageSize || !VirtualQuery(method, &region, sizeof(region)) ||
-        region.AllocationBase != image || region.Protect != PAGE_EXECUTE_READ)
-        return {};
-    return {"Hook hit event", kPreferredBase + location, kPreferredBase + target, replacement, next};
+    }
 }
 
 void* TetherInput(const void* character)
@@ -1146,18 +1216,21 @@ bool HaveSecondAnchor(void* device, const jc2::Wire* wire)
         Log("The crosshair ray hit the first anchor again.\r\n");
         return false;
     }
-    const auto* first = wire->endpointsBegin;
-    if (!first)
+    bool distinct = false;
+    __try
     {
-        Log("Grapple release found no attached first anchor.\r\n");
-        clearTarget(device);
-        return false;
+        const auto* first = wire->endpointsBegin;
+        if (first)
+            distinct = Field<const void*>(first) != Field<const void*>(target) ||
+                       DistanceSquared(Field<Point>(first, 8), Field<Point>(target, 8)) > samePoint;
     }
-    const bool distinct = Field<const void*>(first) != Field<const void*>(target) ||
-                          DistanceSquared(Field<Point>(first, 8), Field<Point>(target, 8)) > samePoint;
+    __except (jc2::AccessFault(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+    {
+        LogOnce(InvalidAnchor, "Skipped a second grapple shot because its native anchor was unreadable.\r\n");
+    }
     if (!distinct)
     {
-        Log("Grapple release resolved the first anchor again.\r\n");
+        Log("Grapple release found no distinct second anchor.\r\n");
         clearTarget(device);
     }
     return distinct;
@@ -1419,6 +1492,19 @@ void AttachReleaseTiming(const void* owner)
                   : "Stock release callbacks are unavailable. Keeping the original input timing.\r\n");
 }
 
+void* TetherSoundSystem()
+{
+    __try
+    {
+        const auto* sound = Field<const void*>(Address(0x12a2b38));
+        return sound && Field<const void*>(sound) == Address(0xf09e1c) ? Field<void*>(sound, 0xd0) : nullptr;
+    }
+    __except (jc2::AccessFault(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+    {
+        return nullptr;
+    }
+}
+
 void __fastcall UpdateAim(void* controller, void*)
 {
     const auto nativeAim = reinterpret_cast<NativeAim>(nextAim);
@@ -1464,9 +1550,7 @@ void __fastcall UpdateAim(void* controller, void*)
             SeedRetractBinding();
             const auto phase = InputPhase(input, kRetractTetherAction);
             SelectRetraction(player, !detachPressed && (phase == 2 || phase == 3));
-            const auto* sound = Field<const void*>(Address(0x12a2b38));
-            auto* events = sound && Field<const void*>(sound) == Address(0xf09e1c) ? Field<void*>(sound, 0xd0) : nullptr;
-            if (!jc2::PlayRetractionAudio(events, Field<Point>(owner, 0x18c), retractSound.load(),
+            if (!jc2::PlayRetractionAudio(TetherSoundSystem(), Field<Point>(owner, 0x18c), retractSound.load(),
                                          retractSnap.exchange(false), &Log))
                 LogOnce(MissingGrappleAudio, "Could not start or update the native grapple sound event.\r\n");
         }
@@ -1534,9 +1618,8 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log("Independent Tether 2.0.7 preview: waiting for a live player controller.\r\n");
-    const std::uint32_t keyLabelCalls[]{0xa3739f};
-    if (!RedirectCalls(keyLabelCalls, 0x621080, reinterpret_cast<const void*>(&RetractKeyLabel)))
+    Log("Independent Tether " JC2_TETHER_VERSION ": waiting for a live player controller.\r\n");
+    if (!RedirectCall(0xa3739f, 0x621080, reinterpret_cast<const void*>(&RetractKeyLabel)))
         Log("The Controls default binding hook was unavailable.\r\n");
     if (!initialTug)
         Log("The stock initial tug is disabled for non-character anchors.\r\n");

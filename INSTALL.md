@@ -1,9 +1,11 @@
 # Install
 
+Requires Just Cause 2 for Steam, Win32 executable 1.0.0.2, and a Win32 ASI loader that calls `InitializeASI`.
+
 1. Exit Just Cause 2.
-2. Copy `JC2IndependentTether.asi` and `JC2IndependentTether.ini` next to `JustCause2.exe`. Use a Win32 ASI loader that calls `InitializeASI`.
-3. Copy the preview's `dropzone` folder into the game folder. Remove Independent Tether overrides named `frontend.bl` or `frontend.agui` from older previews.
-4. Start the game and check that `JC2IndependentTether.log` reports that the preview is waiting for a live player controller.
+2. Copy `JC2IndependentTether.asi` and `JC2IndependentTether.ini` next to `JustCause2.exe`. Keep your existing INI if you want to preserve custom settings.
+3. Copy the release's `dropzone` folder into the game folder. If either override already exists, check Compatibility below. Remove Independent Tether overrides named `frontend.bl` or `frontend.agui` from older previews.
+4. Start the game and check for both tether actions under **Settings > Controls > Key Mapping > General**.
 
 # Controls
 
@@ -21,12 +23,17 @@ Edit `[Tether]` in `JC2IndependentTether.ini` and restart JC2.
 | `RetractionSpeed` | `12.0` | Maximum retraction speed in metres per second. Range 0.25 to 40. |
 | `RetractionStrength` | `1.0` | Pull strength multiplier. Lower values take up tension more gently. Range 0.1 to 4. |
 | `InitialTug` | `1` | Set to `0` to skip the stock impulse on props and vehicles when a dual tether joins. The rope pulls at full extension or when you retract it. |
+| `Logging` | `0` | Set to `1` to create `JC2IndependentTether.log` on the next launch. |
 
 Existing profiles without a Retract Tether binding get **B** if that key is free. Choose a different key in **General** if B is already in use.
 
+# Compatibility
+
+The native menu and default bindings use `dropzone/gui/frontend.blz` and `dropzone/Settings/keymap_keyboard.bin`. Another mod that replaces either file needs a merged override. Back up existing files before installing. The release reads its reel audio from the installed Steam archive and ships the menu and keymap as loose overrides.
+
 # Playtest
 
-Load the same save from the main menu. Check that the log reports gameplay callbacks attached before testing the grapple. To capture another exit during loading, use the ProcDump steps in the project README.
+Load a save from the main menu. If diagnostics are enabled, check that the log reports the gameplay callbacks attached.
 
 1. Tap Grapple at a wall and check that Rico reels in on release.
 2. Hold Grapple on a movable prop, aim at a second target, and release. Check that the prop tethers to the second target.
@@ -43,6 +50,6 @@ Load the same save from the main menu. Check that the log reports gameplay callb
 13. Restart with `InitialTug=0` and attach a vehicle to a wall. The second anchor should join without a lurch. Drive away until the rope runs out of slack.
 14. Try lower speed and strength settings. Check that retraction takes longer and pulls more gently.
 
-Set `Logging=0` under `[Tether]` in the INI to disable logging on the next launch. The preview enables logging by default and rewrites `JC2IndependentTether.log` each launch. Copy the log before restarting if a check fails.
+With diagnostics enabled, copy the log before restarting. The next launch with logging enabled rewrites it.
 
-To remove the mod, exit the game and remove `JC2IndependentTether.asi`, `JC2IndependentTether.ini`, `dropzone/gui/frontend.blz`, and `dropzone/Settings/keymap_keyboard.bin`.
+To remove the mod, exit the game and remove `JC2IndependentTether.asi` and `JC2IndependentTether.ini`. Restore any previous menu and keymap overrides, or remove the two files installed by this mod.

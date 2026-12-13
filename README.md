@@ -1,14 +1,14 @@
 # JC2 Independent Tether
 
-Preview for the Win32 Steam executable 1.0.0.2. Hold Grapple to mark the first anchor. Release with a second anchor to tether the pair, or release into empty space to grapple Rico to the first anchor. A successful new tether replaces the previous one. Hold Retract Tether to pull a completed pair together. Set `Retraction=0` under `[Tether]` in the INI to disable retraction. Both tether actions are rebindable in Key Mapping.
+For the Win32 Steam executable 1.0.0.2. Hold Grapple to mark the first anchor. Release with a second anchor to tether the pair, or release into empty space to grapple Rico to the first anchor. A successful new tether replaces the previous one. Hold Retract Tether to pull a completed pair together. Both tether actions are rebindable in Key Mapping.
 
 The ASI attaches its grapple callbacks on the first update of a live player controller. Gameplay hooks install through the game's callback tables. The stock hook projectile can land while Grapple is held. Its reel events wait for release. With two anchors, the stock dual-hook action handles the second shot and completes the tether. The optional initial-tug setting adjusts the grapple device's impulse while the second anchor attaches.
 
-See [installation and playtest steps](INSTALL.md).
+See [installation, controls, and compatibility](INSTALL.md).
 
 ## Capture an exit
 
-Start JC2 to the main menu, then run `tools/Capture-JC2Exit.ps1`. Load the save once ProcDump attaches. The capture folder under `build/captures/` contains mini dumps and plugin logs. ProcDump can capture an unhandled exception or a process exit, including exit code zero.
+Set `Logging=1` in the game's `JC2IndependentTether.ini` before launching. Start JC2 to the main menu, then run `tools/Capture-JC2Exit.ps1`. Load the save once ProcDump attaches. The capture folder under `build/captures/` contains mini dumps and plugin logs. ProcDump can capture an unhandled exception or a process exit, including exit code zero.
 
 The script uses Microsoft Sysinternals ProcDump from `build/tools/ProcDump/` or PATH. To use another copy, pass `-ProcDump <path-to-procdump.exe>`.
 
@@ -20,13 +20,13 @@ On first run, review the license in `ProcDump.log`. If you agree, run `& .\build
 cmake -S . -B build -A Win32
 cmake --build build --config RelWithDebInfo
 ctest --test-dir build -C RelWithDebInfo --output-on-failure
-cmake --install build --config RelWithDebInfo --prefix releases/2.0.7-preview
+cmake --install build --config RelWithDebInfo --prefix releases/2.0.8
 ```
 
 Stage the frontend and default keyboard map overrides from the matching Steam archives.
 
 ```powershell
-python tools/Build-NativeControls.py "<Just Cause 2 install directory>" releases/2.0.7-preview
+python tools/Build-NativeControls.py "<Just Cause 2 install directory>" releases/2.0.8
 ```
 
 Add `--probe` and use an empty staging folder to generate a diagnostic override. It prefixes the existing Grappling Hook row with `[PC4 BLZ]` for a visual check.

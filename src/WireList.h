@@ -24,7 +24,7 @@ struct Wire
     {
         const auto begin = reinterpret_cast<std::uintptr_t>(endpointsBegin);
         const auto end = reinterpret_cast<std::uintptr_t>(endpointsEnd);
-        return life > 0 && begin != 0 && end - begin == 2 * kEndpointSize;
+        return life > 0 && begin != 0 && end > begin && end - begin == 2 * kEndpointSize;
     }
 };
 

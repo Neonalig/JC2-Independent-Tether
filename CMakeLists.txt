@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(JC2IndependentTether VERSION 2.0.7 LANGUAGES CXX)
+project(JC2IndependentTether VERSION 2.0.8 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Build with MSVC for Win32.")
@@ -11,7 +11,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_compile_options(/W4 /WX /permissive-)
 
 add_library(JC2IndependentTether MODULE src/Plugin.cpp src/RetractionAudio.cpp)
-target_compile_definitions(JC2IndependentTether PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_definitions(JC2IndependentTether PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
+    JC2_TETHER_VERSION="${PROJECT_VERSION}")
 target_link_options(JC2IndependentTether PRIVATE "/PDBALTPATH:JC2IndependentTether.pdb")
 set_target_properties(JC2IndependentTether PROPERTIES SUFFIX ".asi")
 install(TARGETS JC2IndependentTether LIBRARY DESTINATION .)
