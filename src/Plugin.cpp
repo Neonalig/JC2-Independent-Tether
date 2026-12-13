@@ -46,7 +46,6 @@ bool retractionEnabled = true;
 bool initialTug = true;
 float retractSpeed = 12.0f;
 float retractStrength = 1.0f;
-thread_local bool suppressInitialTug;
 volatile LONG initialized;
 volatile LONG observed;
 volatile LONG gameplayInstall;
@@ -265,15 +264,6 @@ const char* __fastcall RetractKeyLabel(void* ui, void*, const char* action)
         SeedRetractBinding();
     using GetKeyLabel = const char*(__thiscall*)(void*, const char*);
     return reinterpret_cast<GetKeyLabel>(Address(0x621080))(ui, action);
-}
-
-float __fastcall TetherImpactForce(void* device, void*, const void* first, const void* second,
-                                   const void* firstPosition, const void* secondPosition)
-{
-    if (suppressInitialTug)
-        return 0;
-    using ImpactForce = float(__thiscall*)(void*, const void*, const void*, const void*, const void*);
-    return reinterpret_cast<ImpactForce>(Address(0x7ed6c0))(device, first, second, firstPosition, secondPosition);
 }
 
 void LogOnce(Trace trace, const char* message)
@@ -1299,10 +1289,21 @@ void ProcessHookContact(void* hook, const void* hit, const void* object, NativeC
             Log("Completing the stock second contact with the parked first anchor.\r\n");
     }
     const auto* before = local ? ActiveWire(player.device) : nullptr;
-    const bool previousTug = suppressInitialTug;
-    suppressInitialTug = !initialTug && local && expected && before == expected;
-    nativeContact();
-    suppressInitialTug = previousTug;
+    if (!initialTug && local && expected && before == expected)
+    {
+        // The stock impact reads this device value for non-character anchors.
+        auto& impulse = *reinterpret_cast<float*>(static_cast<BYTE*>(player.device) + 0xe4);
+        struct RestoreImpulse
+        {
+            float& value;
+            float saved;
+            ~RestoreImpulse() { value = saved; }
+        } restore{impulse, impulse};
+        impulse = 0;
+        nativeContact();
+    }
+    else
+        nativeContact();
     const auto after = local ? ReadPlayerWire(player.device) : PlayerWire{};
     if (firstFromWall || secondFromWall)
     {
@@ -1503,21 +1504,12 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log("Independent Tether 2.0.3 preview: waiting for a live player controller.\r\n");
+    Log("Independent Tether 2.0.4 preview: waiting for a live player controller.\r\n");
     const std::uint32_t keyLabelCalls[]{0xa3739f};
     if (!RedirectCalls(keyLabelCalls, 0x621080, reinterpret_cast<const void*>(&RetractKeyLabel)))
         Log("The Controls default binding hook was unavailable.\r\n");
     if (!initialTug)
-    {
-        const std::uint32_t tugCalls[]{0x539243, 0x53938b, 0x539550, 0x539695};
-        if (!RedirectCalls(tugCalls, 0x7ed6c0, reinterpret_cast<const void*>(&TetherImpactForce)))
-        {
-            initialTug = true;
-            Log("The initial tug patch was unavailable. Keeping the stock impulse.\r\n");
-        }
-        else
-            Log("The stock initial tug is disabled for completed tethers.\r\n");
-    }
+        Log("The stock initial tug is disabled for non-character anchors.\r\n");
     Log(retractionEnabled ? "Tether retraction is enabled.\r\n" : "Tether retraction is disabled in the INI.\r\n");
     const HANDLE worker = CreateThread(nullptr, 0, WaitForPlayer, nullptr, 0, nullptr);
     if (worker)

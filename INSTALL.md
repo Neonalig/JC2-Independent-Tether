@@ -20,7 +20,7 @@ Edit `[Tether]` in `JC2IndependentTether.ini` and restart JC2.
 | `Retraction` | `1` | Set to `0` to disable retraction. |
 | `RetractionSpeed` | `12.0` | Maximum retraction speed in metres per second. Range 0.25 to 40. |
 | `RetractionStrength` | `1.0` | Pull strength multiplier. Lower values take up tension more gently. Range 0.1 to 4. |
-| `InitialTug` | `1` | Set to `0` to skip the stock impulse when a dual tether joins. The rope pulls at full extension or when you retract it. |
+| `InitialTug` | `1` | Set to `0` to skip the stock impulse on props and vehicles when a dual tether joins. The rope pulls at full extension or when you retract it. |
 
 Existing profiles without a Retract Tether binding get **B** if that key is free. Choose a different key in **General** if B is already in use.
 
