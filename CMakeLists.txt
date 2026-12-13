@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(JC2IndependentTether VERSION 0.1.1 LANGUAGES CXX)
+project(JC2IndependentTether VERSION 0.1.2 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Build with MSVC for Win32.")
@@ -12,6 +12,7 @@ add_compile_options(/W4 /WX /permissive-)
 
 add_library(JC2IndependentTether MODULE src/Plugin.cpp)
 target_compile_definitions(JC2IndependentTether PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_options(JC2IndependentTether PRIVATE "/PDBALTPATH:JC2IndependentTether.pdb")
 set_target_properties(JC2IndependentTether PROPERTIES SUFFIX ".asi")
 install(TARGETS JC2IndependentTether LIBRARY DESTINATION .)
 install(FILES INSTALL.md JC2IndependentTether.ini DESTINATION .)
@@ -21,4 +22,8 @@ if(BUILD_TESTING)
     add_executable(WireListTests tests/WireListTests.cpp)
     target_include_directories(WireListTests PRIVATE src)
     add_test(NAME WireListTests COMMAND WireListTests)
+
+    add_executable(PlayerLookupTests tests/PlayerLookupTests.cpp)
+    target_include_directories(PlayerLookupTests PRIVATE src)
+    add_test(NAME PlayerLookupTests COMMAND PlayerLookupTests)
 endif()

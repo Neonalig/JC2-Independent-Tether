@@ -6,11 +6,17 @@ Advanced Configurator's diagnostics and native call sites show that its multi-te
 
 See [installation and playtest steps](INSTALL.md).
 
+## Capture an exit
+
+Start JC2 to the main menu, then run `tools/Capture-JC2Exit.ps1`. Load the save once ProcDump attaches. The capture folder under `build/captures/` contains mini dumps and plugin logs. ProcDump can capture an unhandled exception or a process exit, including exit code zero.
+
+The script uses Microsoft Sysinternals ProcDump from `build/tools/ProcDump/` or PATH. To use another copy, pass `-ProcDump <path-to-procdump.exe>`.
+
 ## Build
 
 ```powershell
 cmake -S . -B build -A Win32
-cmake --build build --config Release
-ctest --test-dir build -C Release --output-on-failure
-cmake --install build --config Release --prefix releases/0.1.1-preview
+cmake --build build --config RelWithDebInfo
+ctest --test-dir build -C RelWithDebInfo --output-on-failure
+cmake --install build --config RelWithDebInfo --prefix releases/0.1.2-preview
 ```

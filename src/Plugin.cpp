@@ -1,3 +1,4 @@
+#include "PlayerLookup.h"
 #include "WireList.h"
 
 #include <Windows.h>
@@ -33,17 +34,25 @@ BYTE* image;
 HANDLE logFile = INVALID_HANDLE_VALUE;
 bool loggingEnabled = true;
 volatile LONG initialized;
+volatile LONG observed;
+
+enum Trace : LONG
+{
+    AimCheck = 1 << 0,
+    CanFireCheck = 1 << 1,
+    Fire = 1 << 2,
+    Impact = 1 << 3,
+    DualHook = 1 << 4,
+    WireAppend = 1 << 5,
+    UnreadablePlayer = 1 << 6
+};
 
 BYTE* Address(std::uint32_t virtualAddress)
 {
     return image + (virtualAddress - kPreferredBase);
 }
 
-template <typename T>
-T Field(const void* object, std::size_t offset = 0)
-{
-    return *reinterpret_cast<const T*>(static_cast<const BYTE*>(object) + offset);
-}
+using jc2::Field;
 
 void Log(const char* message)
 {
@@ -88,38 +97,41 @@ void LoadSettings()
     }
 }
 
-const void* LocalCharacter()
+void LogOnce(Trace trace, const char* message)
 {
-    const auto* manager = Field<const void*>(Address(kPlayerManager));
-    const auto* player = manager ? Field<const void*>(manager, 0x3570) : nullptr;
-    return player ? Field<const void*>(player, 0x48) : nullptr;
+    if (loggingEnabled && !(InterlockedOr(&observed, trace) & trace))
+        Log(message);
 }
 
-void* DeviceForCharacter(const void* character)
+jc2::Player LocalPlayer()
 {
-    if (!character || Field<const void*>(character) != Address(kCharacterVtable) ||
-        !(Field<float>(character, 0xe8) > 0))
-        return nullptr;
-    const auto* actions = Field<const void*>(character, 0x484);
-    auto* device = actions ? Field<void*>(actions, 0xd0) : nullptr;
-    if (!device || Field<const void*>(device) != Address(kDeviceVtable) ||
-        Field<const void*>(device, 0x1f4) != character)
-        return nullptr;
-    return device;
+    const auto player = jc2::FindPlayer(Address(kPlayerManager), Address(kCharacterVtable),
+                                        Address(kDeviceVtable));
+    if (player.unreadable)
+        LogOnce(UnreadablePlayer, "Player state was unreadable. Using native grapple behavior.\r\n");
+    return player;
 }
 
 bool IsPlayerDevice(const void* device)
 {
-    return device && device == DeviceForCharacter(LocalCharacter());
+    return device && device == LocalPlayer().device;
 }
 
-bool __fastcall HasPairForGrapple(void* device, void*)
+bool __fastcall HasPairForAim(void* device, void*)
 {
-    return !IsPlayerDevice(device) && reinterpret_cast<HasPair>(Address(kHasPair))(device);
+    LogOnce(AimCheck, "Entered the grapple aim check.\r\n");
+    return reinterpret_cast<HasPair>(Address(kHasPair))(device) && !IsPlayerDevice(device);
+}
+
+bool __fastcall HasPairForCanFire(void* device, void*)
+{
+    LogOnce(CanFireCheck, "Entered the grapple availability check.\r\n");
+    return reinterpret_cast<HasPair>(Address(kHasPair))(device) && !IsPlayerDevice(device);
 }
 
 bool __fastcall HasPairOnPress(void* device, void*)
 {
+    LogOnce(Fire, "Entered the grapple press hook.\r\n");
     const bool hasPair = reinterpret_cast<HasPair>(Address(kHasPair))(device);
     if (!IsPlayerDevice(device))
         return hasPair;
@@ -131,6 +143,7 @@ bool __fastcall HasPairOnPress(void* device, void*)
 
 void __fastcall ReleasePairsOnImpact(void* device, void*)
 {
+    LogOnce(Impact, "Entered the hook impact release check.\r\n");
     if (!IsPlayerDevice(device))
     {
         reinterpret_cast<ReleasePairs>(Address(kReleasePairs))(device);
@@ -143,32 +156,33 @@ void __fastcall ReleasePairsOnImpact(void* device, void*)
 
 bool __fastcall DispatchDualHook(void* character, void*, const void* action, unsigned layer)
 {
+    LogOnce(DualHook, "Entered the Dual-Hook release hook.\r\n");
     const auto sendAction = reinterpret_cast<SendAction>(Address(kSendAction));
-    if (character == LocalCharacter())
+    const auto player = LocalPlayer();
+    if (character == player.character && player.device)
     {
-        if (auto* device = DeviceForCharacter(character))
+        // Resolve the second target before entering the dual-hook action.
+        auto* device = player.device;
+        const bool hadTarget = Field<const void*>(device, 0x214) != nullptr;
+        reinterpret_cast<ChangeGrappleTarget>(Address(kFindGrappleTarget))(device);
+        if (!Field<const void*>(device, 0x214))
         {
-            // Resolve the second target before entering the dual-hook action.
-            const bool hadTarget = Field<const void*>(device, 0x214) != nullptr;
-            reinterpret_cast<ChangeGrappleTarget>(Address(kFindGrappleTarget))(device);
-            if (!Field<const void*>(device, 0x214))
-            {
-                Log("Released grapple with no second target.\r\n");
-                return false;
-            }
-            const bool dispatched = sendAction(character, action, layer);
-            if (!dispatched && !hadTarget)
-                reinterpret_cast<ChangeGrappleTarget>(Address(kClearGrappleTarget))(device);
-            Log(dispatched ? "Released grapple at a second target.\r\n"
-                           : "Released grapple, but the game rejected Dual-Hook.\r\n");
-            return dispatched;
+            Log("Released grapple with no second target.\r\n");
+            return false;
         }
+        const bool dispatched = sendAction(character, action, layer);
+        if (!dispatched && !hadTarget)
+            reinterpret_cast<ChangeGrappleTarget>(Address(kClearGrappleTarget))(device);
+        Log(dispatched ? "Released grapple at a second target.\r\n"
+                       : "Released grapple, but the game rejected Dual-Hook.\r\n");
+        return dispatched;
     }
     return sendAction(character, action, layer);
 }
 
 void __cdecl FinishWire(void* device, unsigned accepted)
 {
+    LogOnce(WireAppend, "Entered the native wire insertion hook.\r\n");
     if (!IsPlayerDevice(device))
         return;
 
@@ -219,8 +233,8 @@ struct Patch
 };
 
 const Patch patches[]{
-    {0x66077a, kHasPair, reinterpret_cast<std::uintptr_t>(&HasPairForGrapple)},
-    {0x764cf9, kHasPair, reinterpret_cast<std::uintptr_t>(&HasPairForGrapple)},
+    {0x66077a, kHasPair, reinterpret_cast<std::uintptr_t>(&HasPairForCanFire)},
+    {0x764cf9, kHasPair, reinterpret_cast<std::uintptr_t>(&HasPairForAim)},
     {0x79dd5a, kHasPair, reinterpret_cast<std::uintptr_t>(&HasPairOnPress)},
     {0x53999c, kReleasePairs, reinterpret_cast<std::uintptr_t>(&ReleasePairsOnImpact)},
     {0x61dfe8, kSendAction, reinterpret_cast<std::uintptr_t>(&DispatchDualHook)},
@@ -315,6 +329,6 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log(Install() ? "Independent Tether 0.1.1 preview: hooks installed.\r\n"
+    Log(Install() ? "Independent Tether 0.1.2 preview: hooks installed.\r\n"
                   : "Independent Tether: could not change code protection.\r\n");
 }

@@ -7,6 +7,8 @@
 
 # Playtest
 
+Load the same save from the main menu before testing the grapple. To capture another exit during loading, use the ProcDump steps in the project README.
+
 1. Tap Grapple at a wall and check that Rico reels in.
 2. Hold Grapple on a movable prop, aim at a second target, and release. Check that the prop tethers to the second target.
 3. Grapple past the tether and open the parachute mid-reel. Check that the tether survives the grapple and the slingshot.
