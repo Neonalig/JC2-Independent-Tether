@@ -2,5 +2,5 @@
 
 namespace jc2
 {
-void PlayRetractionAudio(float strain, bool snapped);
+bool PlayRetractionAudio(float strain, bool snapped);
 }

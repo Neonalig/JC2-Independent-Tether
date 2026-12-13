@@ -11,7 +11,18 @@
 
 **Retract Tether** defaults to **B**. Hold it to shorten the tether from both ends. If one end is fixed, the free end moves toward it. A stalled tether strains and snaps if you keep holding. Rebind both tether actions below **Grappling Hook** in **Settings > Controls > Key Mapping > General**.
 
-Set `Retraction=0` under `[Tether]` in `JC2IndependentTether.ini` and restart the game to disable retraction.
+## Tether Settings
+
+Edit `[Tether]` in `JC2IndependentTether.ini` and restart JC2.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `Retraction` | `1` | Set to `0` to disable retraction. |
+| `RetractionSpeed` | `12.0` | Maximum retraction speed in metres per second. Range 0.25 to 40. |
+| `RetractionStrength` | `1.0` | Pull strength multiplier. Lower values take up tension more gently. Range 0.1 to 4. |
+| `InitialTug` | `1` | Set to `0` to skip the stock impulse when a dual tether joins. The rope pulls at full extension or when you retract it. |
+
+Existing profiles without a Retract Tether binding get **B** if that key is free. Choose a different key in **General** if B is already in use.
 
 # Playtest
 
@@ -27,8 +38,10 @@ Load the same save from the main menu. Check that the log reports gameplay callb
 8. Change both tether binds in Key Mapping and check that the game remembers them after a restart.
 9. Tether two free vehicles and hold Retract Tether. Both vehicles should move inward. Release the key midway and check that the tether stops shortening.
 10. Tether a vehicle to a wall and retract while hanging from a building. The vehicle should move toward the wall and Rico should stay attached to the building.
-11. Retract a tether between two fixed or jammed anchors. Listen for the motor to speed up before the tether snaps.
+11. Retract a tether between two fixed or jammed anchors. Listen for the stock reel sound to speed up before the tether snaps.
 12. Restart with `Retraction=0` and check that Retract Tether has no effect.
+13. Restart with `InitialTug=0` and attach a vehicle to a wall. The second anchor should join without a lurch. Drive away until the rope runs out of slack.
+14. Try lower speed and strength settings. Check that retraction takes longer and pulls more gently.
 
 Set `Logging=0` under `[Tether]` in the INI to disable logging on the next launch. The preview enables logging by default and rewrites `JC2IndependentTether.log` each launch. Copy the log before restarting if a check fails.
 

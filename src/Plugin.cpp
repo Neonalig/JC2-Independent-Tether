@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cwchar>
+#include <cstring>
 
 namespace
 {
@@ -42,6 +43,10 @@ BYTE* image;
 HANDLE logFile = INVALID_HANDLE_VALUE;
 bool loggingEnabled = true;
 bool retractionEnabled = true;
+bool initialTug = true;
+float retractSpeed = 12.0f;
+float retractStrength = 1.0f;
+thread_local bool suppressInitialTug;
 volatile LONG initialized;
 volatile LONG observed;
 volatile LONG gameplayInstall;
@@ -94,7 +99,8 @@ enum Trace : LONG
     LocalFire = 1 << 2,
     LocalImpact = 1 << 3,
     Overlap = 1 << 4,
-    WaitingForLayers = 1 << 5
+    WaitingForLayers = 1 << 5,
+    MissingGrappleAudio = 1 << 6
 };
 
 BYTE* Address(std::uint32_t virtualAddress)
@@ -126,6 +132,21 @@ void Log(const char* message)
     }
 }
 
+float ReadTetherFloat(const wchar_t* path, const wchar_t* key, float fallback, float low, float high)
+{
+    wchar_t value[48]{};
+    const auto length = GetPrivateProfileStringW(L"Tether", key, L"", value, ARRAYSIZE(value), path);
+    if (!length || length >= ARRAYSIZE(value) - 1)
+        return fallback;
+    wchar_t* end{};
+    const float number = std::wcstof(value, &end);
+    if (end == value)
+        return fallback;
+    while (*end == L' ' || *end == L'\t')
+        ++end;
+    return !*end && std::isfinite(number) ? std::clamp(number, low, high) : fallback;
+}
+
 void LoadSettings()
 {
     wchar_t path[MAX_PATH];
@@ -140,12 +161,119 @@ void LoadSettings()
     if (wcscpy_s(filename, capacity, L"JC2IndependentTether.ini") != 0)
         return;
     retractionEnabled = GetPrivateProfileIntW(L"Tether", L"Retraction", 1, path) != 0;
+    initialTug = GetPrivateProfileIntW(L"Tether", L"InitialTug", 1, path) != 0;
+    retractSpeed = ReadTetherFloat(path, L"RetractionSpeed", 12.0f, 0.25f, 40.0f);
+    retractStrength = ReadTetherFloat(path, L"RetractionStrength", 1.0f, 0.1f, 4.0f);
     loggingEnabled = GetPrivateProfileIntW(L"Tether", L"Logging", 1, path) != 0;
     if (loggingEnabled && wcscpy_s(filename, capacity, L"JC2IndependentTether.log") == 0)
     {
         logFile = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
     }
+}
+
+// These call sites are installed by the ASI loader before gameplay starts.
+template <std::size_t Count>
+bool RedirectCalls(const std::uint32_t (&sites)[Count], std::uint32_t original, const void* replacement)
+{
+    DWORD previous[Count]{};
+    for (const auto site : sites)
+    {
+        const auto* instruction = Address(site);
+        std::int32_t displacement{};
+        std::memcpy(&displacement, instruction + 1, sizeof(displacement));
+        if (*instruction != 0xe8 || site + 5 + displacement != original)
+            return false;
+    }
+
+    std::size_t opened = 0;
+    for (; opened < Count; ++opened)
+    {
+        if (!VirtualProtect(Address(sites[opened]), 5, PAGE_EXECUTE_READWRITE, &previous[opened]))
+            break;
+    }
+    const bool ready = opened == Count;
+    if (ready)
+    {
+        for (const auto site : sites)
+        {
+            auto* instruction = Address(site);
+            const auto displacement = reinterpret_cast<std::uintptr_t>(replacement) -
+                                      reinterpret_cast<std::uintptr_t>(instruction + 5);
+            std::memcpy(instruction + 1, &displacement, sizeof(displacement));
+            FlushInstructionCache(GetCurrentProcess(), instruction, 5);
+        }
+    }
+    while (opened)
+    {
+        --opened;
+        DWORD ignored{};
+        VirtualProtect(Address(sites[opened]), 5, previous[opened], &ignored);
+    }
+    return ready;
+}
+
+struct KeyBinding
+{
+    unsigned key;
+    unsigned action;
+};
+
+void SeedRetractBinding()
+{
+    auto* devices = Field<BYTE*>(Address(0x1196074));
+    if (!devices)
+        return;
+    auto* bindings = devices + 0x168;
+    const auto* begin = Field<const KeyBinding*>(bindings, 4);
+    const auto* end = Field<const KeyBinding*>(bindings, 8);
+    if (!begin || begin >= end || end - begin > 1024)
+        return;
+
+    static volatile LONG considered;
+    if (InterlockedExchange(&considered, 1))
+        return;
+
+    constexpr KeyBinding fallback{1, kRetractTetherAction}; // B in the game's keyboard table.
+    for (auto* binding = begin; binding != end; ++binding)
+    {
+        if (binding->action == fallback.action)
+            return;
+        if (binding->key == fallback.key)
+        {
+            Log("B is already bound in this profile. Retract Tether needs a binding in Controls.\r\n");
+            return;
+        }
+    }
+    using Append = void(__thiscall*)(void*, const KeyBinding*);
+    using Sort = void(__cdecl*)(const KeyBinding*, const KeyBinding*, int);
+    reinterpret_cast<Append>(Address(0x982820))(bindings, &fallback);
+    begin = Field<const KeyBinding*>(bindings, 4);
+    end = Field<const KeyBinding*>(bindings, 8);
+    reinterpret_cast<Sort>(Address(0x548e60))(begin, end, static_cast<int>(end - begin));
+    if (auto* events = Field<void*>(Address(0x118fb78)))
+    {
+        using Send = void(__thiscall*)(void*, const void*, const void*);
+        reinterpret_cast<Send>(Address(0x976f60))(events, Address(0xe43864), Address(0xe4409c));
+    }
+    Log("Added the default B binding for Retract Tether to this session.\r\n");
+}
+
+const char* __fastcall RetractKeyLabel(void* ui, void*, const char* action)
+{
+    if (action && std::strcmp(action, "DEC_GRAPPLE_DISTANCE") == 0)
+        SeedRetractBinding();
+    using GetKeyLabel = const char*(__thiscall*)(void*, const char*);
+    return reinterpret_cast<GetKeyLabel>(Address(0x621080))(ui, action);
+}
+
+float __fastcall TetherImpactForce(void* device, void*, const void* first, const void* second,
+                                   const void* firstPosition, const void* secondPosition)
+{
+    if (suppressInitialTug)
+        return 0;
+    using ImpactForce = float(__thiscall*)(void*, const void*, const void*, const void*, const void*);
+    return reinterpret_cast<ImpactForce>(Address(0x7ed6c0))(device, first, second, firstPosition, secondPosition);
 }
 
 void LogOnce(Trace trace, const char* message)
@@ -519,7 +647,7 @@ void UpdateRetraction(jc2::Wire* wire, float dt)
         }
     }
     const float shorter = retraction.Shorten(distance, hasConstraint ? *limit : distance,
-                                             std::min(dt, 0.05f), hasConstraint);
+                                             std::min(dt, 0.05f), hasConstraint, retractSpeed, retractStrength);
     if (hasConstraint && shorter < *limit)
     {
         // The Havok solver reads one aligned scalar from the existing constraint.
@@ -1143,7 +1271,10 @@ void ProcessHookContact(void* hook, const void* hit, const void* object, NativeC
             Log("Completing the stock second contact with the parked first anchor.\r\n");
     }
     const auto* before = local ? ActiveWire(player.device) : nullptr;
+    const bool previousTug = suppressInitialTug;
+    suppressInitialTug = !initialTug && local && expected && before == expected;
     nativeContact();
+    suppressInitialTug = previousTug;
     const auto after = local ? ReadPlayerWire(player.device) : PlayerWire{};
     if (firstFromWall || secondFromWall)
     {
@@ -1271,9 +1402,11 @@ void __fastcall UpdateAim(void* controller, void*)
         if (retractionEnabled && GetCurrentThreadId() ==
             static_cast<DWORD>(InterlockedCompareExchange(&gameThread, 0, 0)))
         {
+            SeedRetractBinding();
             const auto phase = InputPhase(input, kRetractTetherAction);
             SelectRetraction(player, !detachPressed && (phase == 2 || phase == 3));
-            jc2::PlayRetractionAudio(retractSound.load(), retractSnap.exchange(false));
+            if (!jc2::PlayRetractionAudio(retractSound.load(), retractSnap.exchange(false)))
+                LogOnce(MissingGrappleAudio, "Could not play the stock grapple samples from pc0.arc.\r\n");
         }
         if (pendingRelease.load() && !scoped && TryAcquireSRWLockExclusive(&wireLock))
         {
@@ -1339,7 +1472,21 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log("Independent Tether 2.0.0 preview: waiting for a live player controller.\r\n");
+    Log("Independent Tether 2.0.1 preview: waiting for a live player controller.\r\n");
+    const std::uint32_t keyLabelCalls[]{0xa3739f};
+    if (!RedirectCalls(keyLabelCalls, 0x621080, reinterpret_cast<const void*>(&RetractKeyLabel)))
+        Log("The Controls default binding hook was unavailable.\r\n");
+    if (!initialTug)
+    {
+        const std::uint32_t tugCalls[]{0x539243, 0x53938b, 0x539550, 0x539695};
+        if (!RedirectCalls(tugCalls, 0x7ed6c0, reinterpret_cast<const void*>(&TetherImpactForce)))
+        {
+            initialTug = true;
+            Log("The initial tug patch was unavailable. Keeping the stock impulse.\r\n");
+        }
+        else
+            Log("The stock initial tug is disabled for completed tethers.\r\n");
+    }
     Log(retractionEnabled ? "Tether retraction is enabled.\r\n" : "Tether retraction is disabled in the INI.\r\n");
     const HANDLE worker = CreateThread(nullptr, 0, WaitForPlayer, nullptr, 0, nullptr);
     if (worker)

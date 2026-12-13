@@ -41,5 +41,18 @@ int main()
         limit = reel.Shorten(0.70f, 0.70f, 0.05f, true);
     if (limit < 0.65f || reel.Strain() != 0)
         return 6;
+    jc2::Retraction slow, fast;
+    slow.Begin(10.0f);
+    fast.Begin(10.0f);
+    if (slow.Shorten(10.0f, 10.0f, 0.05f, true, 2.0f) <=
+        fast.Shorten(10.0f, 10.0f, 0.05f, true, 20.0f))
+        return 7;
+
+    jc2::Retraction soft, firm;
+    soft.Begin(10.0f);
+    firm.Begin(10.0f);
+    if (soft.Shorten(10.0f, 10.0f, 0.05f, true, 40.0f, 0.2f) <=
+        firm.Shorten(10.0f, 10.0f, 0.05f, true, 40.0f, 2.0f))
+        return 8;
     return 0;
 }
