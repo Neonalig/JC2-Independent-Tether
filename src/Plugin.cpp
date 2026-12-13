@@ -531,6 +531,23 @@ unsigned MovementState(const void* character)
 
 using jc2::Point;
 
+struct FirstAnchorContact
+{
+    const void* wire;
+    Point position;
+    bool world;
+};
+
+SRWLOCK firstAnchorContactLock = SRWLOCK_INIT;
+FirstAnchorContact firstAnchorContact{};
+
+void SaveFirstAnchorContact(const FirstAnchorContact& contact)
+{
+    AcquireSRWLockExclusive(&firstAnchorContactLock);
+    firstAnchorContact = contact;
+    ReleaseSRWLockExclusive(&firstAnchorContactLock);
+}
+
 struct PlayerWire
 {
     const void* wire{};
@@ -1094,12 +1111,11 @@ bool HaveSecondAnchor(void* device, const jc2::Wire* wire)
     clearTarget(device);
     reinterpret_cast<ResolveTarget>(Address(0x76f1d0))(device);
     const auto* target = Field<const BYTE*>(device, 0x214);
-    if (!wire || !wire->endpointsBegin)
+    if (!wire)
     {
         Log("Grapple release found no attached first anchor.\r\n");
         return false;
     }
-    const auto* first = wire->endpointsBegin;
     const float samePoint = Field<float>(Address(0xeba07c));
     if (!target)
     {
@@ -1110,18 +1126,31 @@ bool HaveSecondAnchor(void* device, const jc2::Wire* wire)
             Log("Grapple release found no second anchor in the crosshair ray.\r\n");
             return false;
         }
-        using EndpointWorldPosition = Point*(__thiscall*)(const void*, Point*);
-        Point firstWorld{};
-        reinterpret_cast<EndpointWorldPosition>(Address(0x5eb3f0))(first, &firstWorld);
+        // The first endpoint can lose its native object reference between impact and release.
+        AcquireSRWLockShared(&firstAnchorContactLock);
+        const auto contact = firstAnchorContact;
+        ReleaseSRWLockShared(&firstAnchorContactLock);
+        if (contact.wire != wire)
+        {
+            Log("Grapple release found no recorded first impact for the crosshair ray.\r\n");
+            return false;
+        }
         // The straight aim ray and the travelling hook can hit slightly different points on static geometry.
         constexpr float worldContactToleranceSquared = 0.5f * 0.5f;
-        const auto tolerance = Field<const void*>(first) ? samePoint : worldContactToleranceSquared;
-        if (DistanceSquared(firstWorld, Field<Point>(aim, 0x44)) > tolerance)
+        const auto tolerance = contact.world ? worldContactToleranceSquared : samePoint;
+        if (DistanceSquared(contact.position, Field<Point>(aim, 0x44)) > tolerance)
         {
             Log("The crosshair ray hit a distinct surface. Using the stock second shot.\r\n");
             return true;
         }
         Log("The crosshair ray hit the first anchor again.\r\n");
+        return false;
+    }
+    const auto* first = wire->endpointsBegin;
+    if (!first)
+    {
+        Log("Grapple release found no attached first anchor.\r\n");
+        clearTarget(device);
         return false;
     }
     const bool distinct = Field<const void*>(first) != Field<const void*>(target) ||
@@ -1262,9 +1291,9 @@ void ProcessHookContact(void* hook, const void* hit, const void* object, NativeC
     const bool local = player.device && owner == player.character;
     const bool trace = loggingEnabled && local && hit;
     const auto* expected = dualShotWire.load();
-    const auto* hitObject = trace && object ? Field<const void*>(object) : nullptr;
+    const auto* hitObject = local && hit && object ? Field<const void*>(object) : nullptr;
     const auto* kind = trace ? AnchorKind(hitObject) : nullptr;
-    const auto position = trace ? Field<Point>(hit) : Point{};
+    const auto position = local && hit ? Field<Point>(hit) : Point{};
     auto* previousDevice = grappleImpactDevice;
     const auto* previousWire = landedWire;
     auto* firstAction = grappleAction.load();
@@ -1321,6 +1350,7 @@ void ProcessHookContact(void* hook, const void* hit, const void* object, NativeC
         {
             using ClearTarget = void(__thiscall*)(void*);
             reinterpret_cast<ClearTarget>(Address(0x84cbb0))(grappleImpactDevice);
+            SaveFirstAnchorContact({hit ? landedWire : nullptr, position, hitObject == nullptr});
             deferredWire.store(landedWire);
             Log("The first hook landed. Waiting for Grapple release before reeling.\r\n");
             if (trace)
@@ -1504,7 +1534,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log("Independent Tether 2.0.6 preview: waiting for a live player controller.\r\n");
+    Log("Independent Tether 2.0.7 preview: waiting for a live player controller.\r\n");
     const std::uint32_t keyLabelCalls[]{0xa3739f};
     if (!RedirectCalls(keyLabelCalls, 0x621080, reinterpret_cast<const void*>(&RetractKeyLabel)))
         Log("The Controls default binding hook was unavailable.\r\n");
