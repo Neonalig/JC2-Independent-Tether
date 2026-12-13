@@ -8,5 +8,5 @@ struct Point
 };
 
 bool PlayRetractionAudio(void* eventSystem, const Point& position, float strain, bool snapped,
-                         bool playerHasGrapple, void (*log)(const char*));
+                         void (*log)(const char*));
 }

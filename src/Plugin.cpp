@@ -1437,7 +1437,7 @@ void __fastcall UpdateAim(void* controller, void*)
             const auto* sound = Field<const void*>(Address(0x12a2b38));
             auto* events = sound && Field<const void*>(sound) == Address(0xf09e1c) ? Field<void*>(sound, 0xd0) : nullptr;
             if (!jc2::PlayRetractionAudio(events, Field<Point>(owner, 0x18c), retractSound.load(),
-                                         retractSnap.exchange(false), ActiveWire(player.device) != nullptr, &Log))
+                                         retractSnap.exchange(false), &Log))
                 LogOnce(MissingGrappleAudio, "Could not start or update the native grapple sound event.\r\n");
         }
         if (pendingRelease.load() && !scoped && TryAcquireSRWLockExclusive(&wireLock))
@@ -1504,7 +1504,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log("Independent Tether 2.0.5 preview: waiting for a live player controller.\r\n");
+    Log("Independent Tether 2.0.6 preview: waiting for a live player controller.\r\n");
     const std::uint32_t keyLabelCalls[]{0xa3739f};
     if (!RedirectCalls(keyLabelCalls, 0x621080, reinterpret_cast<const void*>(&RetractKeyLabel)))
         Log("The Controls default binding hook was unavailable.\r\n");

@@ -3,21 +3,26 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <array>
+#include <cstring>
+#include <cwchar>
 
 namespace jc2
 {
 namespace
 {
-constexpr char kReelEvent[] = "Parachute/grappling_hook/grappling_reel_loop";
-constexpr unsigned kInfoOnly = 4;
+constexpr char kReelProject[] = "TetherMod";
+constexpr char kReelEvent[] = "TetherMod/grappling_hook/grappling_reel_loop";
 constexpr unsigned kPitchOctaves = 1;
 constexpr unsigned kPlaying = 8;
+constexpr DWORD kGrappleProjectOffset = 0x68e800;
+constexpr DWORD kGrappleProjectSize = 0x5000;
 
-struct EventInfo
+struct LoadInfo
 {
-    int unused[4];
-    int activeInstances;
-    int remaining[27];
+    unsigned size;
+    unsigned defaults[2];
+    unsigned memoryLength;
 };
 
 template<class Function>
@@ -29,7 +34,8 @@ Function Export(const char* name)
 struct EventApi
 {
     int (WINAPI* getEvent)(void*, const char*, unsigned, void**);
-    int (WINAPI* getInfo)(void*, int*, const char**, EventInfo*);
+    int (WINAPI* getProject)(void*, const char*, void**);
+    int (WINAPI* loadProject)(void*, const char*, LoadInfo*, void**);
     int (WINAPI* getState)(void*, unsigned*);
     int (WINAPI* getListener)(void*, int, Point*, Point*, Point*, Point*);
     int (WINAPI* getParameter)(void*, const char*, void**);
@@ -45,7 +51,7 @@ struct EventApi
 
     bool Available() const
     {
-        return getEvent && getInfo && getState && getListener && getParameter && setValue &&
+        return getEvent && getProject && loadProject && getState && getListener && getParameter && setValue &&
                setPosition && setPitch && setEventVolume &&
                getChannelGroup && getGroupVolume && setGroupVolume && start && stop;
     }
@@ -53,8 +59,49 @@ struct EventApi
 
 void* currentSystem;
 void* reel;
-bool waitingForPlayerReel;
+DWORD reelStarted;
 bool lostReel;
+
+std::array<char, kGrappleProjectSize> ReadGrappleProject()
+{
+    WCHAR path[MAX_PATH]{};
+    const DWORD length = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+    if (!length || length >= ARRAYSIZE(path))
+        return {};
+    auto* filename = std::wcsrchr(path, L'\\');
+    if (!filename || wcscpy_s(filename + 1, ARRAYSIZE(path) - (filename + 1 - path),
+                              L"archives_win32\\pc0.arc") != 0)
+        return {};
+
+    const HANDLE archive = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (archive == INVALID_HANDLE_VALUE)
+        return {};
+    LARGE_INTEGER offset{};
+    offset.QuadPart = kGrappleProjectOffset;
+    std::array<char, kGrappleProjectSize> project{};
+    DWORD read{};
+    const bool loaded = SetFilePointerEx(archive, offset, nullptr, FILE_BEGIN) &&
+        ReadFile(archive, project.data(), kGrappleProjectSize, &read, nullptr) && read == kGrappleProjectSize;
+    CloseHandle(archive);
+    constexpr char header[] = "FEV1\0\0;\0\x34\x05\0\0\x54\x06\0\0\x0a\0\0\0Parachute";
+    if (!loaded || std::memcmp(project.data(), header, sizeof(header)) != 0)
+        return {};
+
+    // Rename the project in memory. Its stock events and wave-bank references stay intact.
+    std::memcpy(project.data() + sizeof(header) - sizeof(kReelProject), kReelProject, sizeof(kReelProject));
+    return project;
+}
+
+bool HaveReelProject(const EventApi& api, void* system)
+{
+    void* project{};
+    if (api.getProject(system, kReelProject, &project) == 0 && project)
+        return true;
+    static const auto data = ReadGrappleProject();
+    LoadInfo info{sizeof(LoadInfo), {}, kGrappleProjectSize};
+    return data[0] && api.loadProject(system, data.data(), &info, &project) == 0 && project;
+}
 
 bool UpdateReel(const EventApi& api, void* event, float strain)
 {
@@ -92,7 +139,7 @@ bool Snap(const EventApi& api, void* system, const Point& position)
 }
 
 bool PlayRetractionAudio(void* eventSystem, const Point& position, float strain, bool snapped,
-                         bool playerHasGrapple, void (*log)(const char*))
+                         void (*log)(const char*))
 {
     if (eventSystem != currentSystem)
     {
@@ -103,14 +150,15 @@ bool PlayRetractionAudio(void* eventSystem, const Point& position, float strain,
         return strain < 0.0f && !snapped;
     if (!reel && strain < 0.0f && !snapped)
     {
-        waitingForPlayerReel = lostReel = false;
+        lostReel = false;
         return true;
     }
 
     static const HMODULE mixer = GetModuleHandleW(L"fmodex.dll");
     static const EventApi api{
         Export<decltype(EventApi::getEvent)>("_FMOD_EventSystem_GetEvent@16"),
-        Export<decltype(EventApi::getInfo)>("_FMOD_Event_GetInfo@16"),
+        Export<decltype(EventApi::getProject)>("_FMOD_EventSystem_GetProject@12"),
+        Export<decltype(EventApi::loadProject)>("_FMOD_EventSystem_Load@16"),
         Export<decltype(EventApi::getState)>("_FMOD_Event_GetState@8"),
         Export<decltype(EventApi::getListener)>("_FMOD_EventSystem_Get3DListenerAttributes@24"),
         Export<decltype(EventApi::getParameter)>("_FMOD_Event_GetParameter@12"),
@@ -131,7 +179,7 @@ bool PlayRetractionAudio(void* eventSystem, const Point& position, float strain,
         if (reel)
             api.stop(reel, 1);
         reel = nullptr;
-        waitingForPlayerReel = lostReel = false;
+        lostReel = false;
         return !snapped || Snap(api, eventSystem, position);
     }
 
@@ -141,9 +189,12 @@ bool PlayRetractionAudio(void* eventSystem, const Point& position, float strain,
     if (reel)
     {
         unsigned state{};
-        if (api.getState(reel, &state) == 0 && (state & kPlaying) &&
-            api.setPosition(reel, &listener, nullptr, nullptr) == 0 && UpdateReel(api, reel, strain))
-            return true;
+        if (api.getState(reel, &state) == 0 &&
+            ((state & kPlaying) || GetTickCount() - reelStarted < 120))
+        {
+            api.setPosition(reel, &listener, nullptr, nullptr);
+            return UpdateReel(api, reel, strain);
+        }
         api.stop(reel, 1);
         reel = nullptr;
         if (!lostReel)
@@ -153,26 +204,9 @@ bool PlayRetractionAudio(void* eventSystem, const Point& position, float strain,
         }
     }
 
-    // Give the single native voice to Rico's reel only while he has a player grapple.
-    if (playerHasGrapple)
-    {
-        void* description{};
-        EventInfo info{};
-        if (api.getEvent(eventSystem, kReelEvent, kInfoOnly, &description) != 0 || !description ||
-            api.getInfo(description, nullptr, nullptr, &info) != 0)
-            return false;
-        if (info.activeInstances > 0)
-        {
-            if (!waitingForPlayerReel)
-                log("The tether reel is waiting for Rico's native grapple reel.\r\n");
-            waitingForPlayerReel = true;
-            return true;
-        }
-    }
-
     void* event{};
     void* parameter{};
-    if (api.getEvent(eventSystem, kReelEvent, 0, &event) != 0 ||
+    if (!HaveReelProject(api, eventSystem) || api.getEvent(eventSystem, kReelEvent, 0, &event) != 0 ||
         !event || api.getParameter(event, "speed", &parameter) != 0 || !parameter)
         return false;
     SetFocus(api, event);
@@ -182,9 +216,9 @@ bool PlayRetractionAudio(void* eventSystem, const Point& position, float strain,
         api.start(event) != 0)
         return false;
     reel = event;
+    reelStarted = GetTickCount();
     if (!lostReel)
-        log("Started the native tether reel at the listener.\r\n");
-    waitingForPlayerReel = false;
+        log("Started the independent voice for the stock grapple reel.\r\n");
     return true;
 }
 }
