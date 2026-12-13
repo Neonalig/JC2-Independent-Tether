@@ -3,6 +3,7 @@
 #include <Windows.h>
 
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <cwchar>
 
@@ -30,6 +31,7 @@ using SendAction = bool(__thiscall*)(void*, const void*, unsigned);
 
 BYTE* image;
 HANDLE logFile = INVALID_HANDLE_VALUE;
+bool loggingEnabled = true;
 volatile LONG initialized;
 
 BYTE* Address(std::uint32_t virtualAddress)
@@ -45,16 +47,27 @@ T Field(const void* object, std::size_t offset = 0)
 
 void Log(const char* message)
 {
+    if (!loggingEnabled)
+        return;
     if (logFile == INVALID_HANDLE_VALUE)
     {
         OutputDebugStringA(message);
         return;
     }
-    DWORD written;
-    WriteFile(logFile, message, static_cast<DWORD>(std::strlen(message)), &written, nullptr);
+    SYSTEMTIME time;
+    GetLocalTime(&time);
+    char line[256];
+    const int length = std::snprintf(line, sizeof(line), "[%02u:%02u:%02u.%03u] %s",
+                                     unsigned(time.wHour), unsigned(time.wMinute),
+                                     unsigned(time.wSecond), unsigned(time.wMilliseconds), message);
+    if (length > 0 && length < static_cast<int>(sizeof(line)))
+    {
+        DWORD written;
+        WriteFile(logFile, line, static_cast<DWORD>(length), &written, nullptr);
+    }
 }
 
-void OpenLog()
+void LoadSettings()
 {
     wchar_t path[MAX_PATH];
     const DWORD length = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
@@ -64,7 +77,11 @@ void OpenLog()
     if (!filename)
         return;
     ++filename;
-    if (wcscpy_s(filename, ARRAYSIZE(path) - (filename - path), L"JC2IndependentTether.log") == 0)
+    const size_t capacity = ARRAYSIZE(path) - (filename - path);
+    if (wcscpy_s(filename, capacity, L"JC2IndependentTether.ini") != 0)
+        return;
+    loggingEnabled = GetPrivateProfileIntW(L"Tether", L"Logging", 1, path) != 0;
+    if (loggingEnabled && wcscpy_s(filename, capacity, L"JC2IndependentTether.log") == 0)
     {
         logFile = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -104,17 +121,24 @@ bool __fastcall HasPairForGrapple(void* device, void*)
 bool __fastcall HasPairOnPress(void* device, void*)
 {
     const bool hasPair = reinterpret_cast<HasPair>(Address(kHasPair))(device);
-    if (!hasPair || !IsPlayerDevice(device))
+    if (!IsPlayerDevice(device))
         return hasPair;
 
-    Log("Started a grapple with a live tether.\r\n");
+    Log(hasPair ? "Grapple pressed with a live tether. Bypassed tether release.\r\n"
+                : "Grapple pressed with no live tether.\r\n");
     return false;
 }
 
 void __fastcall ReleasePairsOnImpact(void* device, void*)
 {
     if (!IsPlayerDevice(device))
+    {
         reinterpret_cast<ReleasePairs>(Address(kReleasePairs))(device);
+        return;
+    }
+
+    if (loggingEnabled && reinterpret_cast<HasPair>(Address(kHasPair))(device))
+        Log("Preserved the live tether during hook impact.\r\n");
 }
 
 bool __fastcall DispatchDualHook(void* character, void*, const void* action, unsigned layer)
@@ -135,6 +159,8 @@ bool __fastcall DispatchDualHook(void* character, void*, const void* action, uns
             const bool dispatched = sendAction(character, action, layer);
             if (!dispatched && !hadTarget)
                 reinterpret_cast<ChangeGrappleTarget>(Address(kClearGrappleTarget))(device);
+            Log(dispatched ? "Released grapple at a second target.\r\n"
+                           : "Released grapple, but the game rejected Dual-Hook.\r\n");
             return dispatched;
         }
     }
@@ -153,6 +179,8 @@ void __cdecl FinishWire(void* device, unsigned accepted)
         Log("Replaced the previous tether.\r\n");
     else if (livePairs == 1)
         Log("Completed a tether.\r\n");
+    else
+        Log("The hook impact did not complete a tether.\r\n");
 }
 
 void __declspec(naked) AppendWireHook()
@@ -279,7 +307,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     if (InterlockedExchange(&initialized, 1) != 0)
         return;
 
-    OpenLog();
+    LoadSettings();
     image = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
     if (!image || !SupportedImage())
     {
@@ -287,6 +315,6 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log(Install() ? "Independent Tether 0.1.0 preview: hooks installed.\r\n"
+    Log(Install() ? "Independent Tether 0.1.1 preview: hooks installed.\r\n"
                   : "Independent Tether: could not change code protection.\r\n");
 }

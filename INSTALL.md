@@ -1,7 +1,7 @@
 # Install
 
 1. Exit Just Cause 2.
-2. Copy `JC2IndependentTether.asi` next to `JustCause2.exe`. Use a Win32 ASI loader that calls `InitializeASI`.
+2. Copy `JC2IndependentTether.asi` and `JC2IndependentTether.ini` next to `JustCause2.exe`. Use a Win32 ASI loader that calls `InitializeASI`.
 3. For the first playtest, move `JC2AdvancedConfigurator.asi` out of the game folder if it is installed. Keep the ASI loader in place.
 4. Start the game and check that `JC2IndependentTether.log` reports that the hooks installed.
 
@@ -15,6 +15,6 @@
 6. Try releasing on the first anchor again or firing at a second target that moves out of reach. Check both the current grapple and the existing tether.
 7. Break a tether naturally and repeat with the controller. Load a save after placing a tether to check cleanup.
 
-Copy `JC2IndependentTether.log` before restarting if a check fails. The plugin rewrites the log each launch.
+Set `Logging=0` under `[Tether]` in the INI to disable logging on the next launch. The preview enables logging by default and rewrites `JC2IndependentTether.log` each launch. Copy the log before restarting if a check fails.
 
-To remove the mod, exit the game and remove `JC2IndependentTether.asi`.
+To remove the mod, exit the game and remove `JC2IndependentTether.asi` and `JC2IndependentTether.ini`.

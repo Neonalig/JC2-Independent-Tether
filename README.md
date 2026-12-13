@@ -12,5 +12,5 @@ See [installation and playtest steps](INSTALL.md).
 cmake -S . -B build -A Win32
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
-cmake --install build --config Release --prefix releases/0.1.0-preview
+cmake --install build --config Release --prefix releases/0.1.1-preview
 ```
