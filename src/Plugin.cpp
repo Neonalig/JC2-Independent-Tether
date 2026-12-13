@@ -5,7 +5,6 @@
 
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <cwchar>
 
 namespace
@@ -17,34 +16,30 @@ constexpr std::uint32_t kPlayerManager = 0x118fb24;
 constexpr std::uint32_t kCharacterVtable = 0xeb881c;
 constexpr std::uint32_t kDeviceVtable = 0xeba968;
 constexpr std::uint32_t kWireVtable = 0xeba9c8;
-constexpr std::uint32_t kHasPair = 0x5e0cb0;
-constexpr std::uint32_t kReleasePairs = 0x570730;
-constexpr std::uint32_t kFindGrappleTarget = 0x76f1d0;
-constexpr std::uint32_t kClearGrappleTarget = 0x84cbb0;
-constexpr std::uint32_t kSendAction = 0x73f7f0;
-constexpr std::uint32_t kAppendSite = 0x538cfd;
-constexpr BYTE kAppendBytes[]{0x89, 0x5f, 0x04, 0x8b, 0x53, 0x04, 0x89, 0x1a};
+constexpr std::uint32_t kAim = 0x5df870;
+constexpr std::uint32_t kCanFire = 0x660720;
+constexpr std::uint32_t kFire = 0x79dcb0;
+constexpr std::uint32_t kImpact = 0x63f150;
 
-using HasPair = bool(__thiscall*)(void*);
-using ReleasePairs = void(__thiscall*)(void*);
-using ChangeGrappleTarget = void(__thiscall*)(void*);
-using SendAction = bool(__thiscall*)(void*, const void*, unsigned);
+using NativeAim = void(__thiscall*)(void*);
+using NativeCanFire = bool(__thiscall*)(void*, const void*);
+using NativeFire = void(__thiscall*)(void*, const void*);
+using NativeImpact = void(__thiscall*)(void*, void*, void*, void*);
 
 BYTE* image;
 HANDLE logFile = INVALID_HANDLE_VALUE;
 bool loggingEnabled = true;
 volatile LONG initialized;
 volatile LONG observed;
+volatile LONG gameplayInstall;
+volatile LONG gameThread;
+thread_local bool scoped;
 
 enum Trace : LONG
 {
-    AimCheck = 1 << 0,
-    CanFireCheck = 1 << 1,
-    Fire = 1 << 2,
-    Impact = 1 << 3,
-    DualHook = 1 << 4,
-    WireAppend = 1 << 5,
-    UnreadablePlayer = 1 << 6
+    UnreadablePlayer = 1 << 0,
+    OffThread = 1 << 1,
+    LocalImpact = 1 << 2
 };
 
 BYTE* Address(std::uint32_t virtualAddress)
@@ -112,139 +107,192 @@ jc2::Player LocalPlayer()
     return player;
 }
 
-bool IsPlayerDevice(const void* device)
+struct Callback
 {
-    return device && device == LocalPlayer().device;
-}
-
-bool __fastcall HasPairForAim(void* device, void*)
-{
-    LogOnce(AimCheck, "Entered the grapple aim check.\r\n");
-    return reinterpret_cast<HasPair>(Address(kHasPair))(device) && !IsPlayerDevice(device);
-}
-
-bool __fastcall HasPairForCanFire(void* device, void*)
-{
-    LogOnce(CanFireCheck, "Entered the grapple availability check.\r\n");
-    return reinterpret_cast<HasPair>(Address(kHasPair))(device) && !IsPlayerDevice(device);
-}
-
-bool __fastcall HasPairOnPress(void* device, void*)
-{
-    LogOnce(Fire, "Entered the grapple press hook.\r\n");
-    const bool hasPair = reinterpret_cast<HasPair>(Address(kHasPair))(device);
-    if (!IsPlayerDevice(device))
-        return hasPair;
-
-    Log(hasPair ? "Grapple pressed with a live tether. Bypassed tether release.\r\n"
-                : "Grapple pressed with no live tether.\r\n");
-    return false;
-}
-
-void __fastcall ReleasePairsOnImpact(void* device, void*)
-{
-    LogOnce(Impact, "Entered the hook impact release check.\r\n");
-    if (!IsPlayerDevice(device))
-    {
-        reinterpret_cast<ReleasePairs>(Address(kReleasePairs))(device);
-        return;
-    }
-
-    if (loggingEnabled && reinterpret_cast<HasPair>(Address(kHasPair))(device))
-        Log("Preserved the live tether during hook impact.\r\n");
-}
-
-bool __fastcall DispatchDualHook(void* character, void*, const void* action, unsigned layer)
-{
-    LogOnce(DualHook, "Entered the Dual-Hook release hook.\r\n");
-    const auto sendAction = reinterpret_cast<SendAction>(Address(kSendAction));
-    const auto player = LocalPlayer();
-    if (character == player.character && player.device)
-    {
-        // Resolve the second target before entering the dual-hook action.
-        auto* device = player.device;
-        const bool hadTarget = Field<const void*>(device, 0x214) != nullptr;
-        reinterpret_cast<ChangeGrappleTarget>(Address(kFindGrappleTarget))(device);
-        if (!Field<const void*>(device, 0x214))
-        {
-            Log("Released grapple with no second target.\r\n");
-            return false;
-        }
-        const bool dispatched = sendAction(character, action, layer);
-        if (!dispatched && !hadTarget)
-            reinterpret_cast<ChangeGrappleTarget>(Address(kClearGrappleTarget))(device);
-        Log(dispatched ? "Released grapple at a second target.\r\n"
-                       : "Released grapple, but the game rejected Dual-Hook.\r\n");
-        return dispatched;
-    }
-    return sendAction(character, action, layer);
-}
-
-void __cdecl FinishWire(void* device, unsigned accepted)
-{
-    LogOnce(WireAppend, "Entered the native wire insertion hook.\r\n");
-    if (!IsPlayerDevice(device))
-        return;
-
-    const unsigned livePairs = jc2::FinishAttachment(Field<jc2::WireNode*>(device, 0x120),
-                                                     Field<unsigned>(device, 0x124),
-                                                     Address(kWireVtable), accepted != 0);
-    if (livePairs > 1)
-        Log("Replaced the previous tether.\r\n");
-    else if (livePairs == 1)
-        Log("Completed a tether.\r\n");
-    else
-        Log("The hook impact did not complete a tether.\r\n");
-}
-
-void __declspec(naked) AppendWireHook()
-{
-    // The native branch after the list splice consumes the attachment check in ZF.
-    __asm
-    {
-        mov [edi + 4], ebx
-        mov edx, [ebx + 4]
-        mov [edx], ebx
-        pushfd
-        pushad
-        setnz al
-        movzx eax, al
-        mov ebx, esp
-        sub esp, 527
-        and esp, -16
-        fxsave [esp]
-        push eax
-        push esi
-        call FinishWire
-        add esp, 8
-        fxrstor [esp]
-        mov esp, ebx
-        popad
-        popfd
-        ret
-    }
-}
-
-struct Patch
-{
-    std::uint32_t site;
+    std::uint32_t slot;
     std::uint32_t original;
-    std::uintptr_t replacement;
+    void* replacement;
 };
 
-const Patch patches[]{
-    {0x66077a, kHasPair, reinterpret_cast<std::uintptr_t>(&HasPairForCanFire)},
-    {0x764cf9, kHasPair, reinterpret_cast<std::uintptr_t>(&HasPairForAim)},
-    {0x79dd5a, kHasPair, reinterpret_cast<std::uintptr_t>(&HasPairOnPress)},
-    {0x53999c, kReleasePairs, reinterpret_cast<std::uintptr_t>(&ReleasePairsOnImpact)},
-    {0x61dfe8, kSendAction, reinterpret_cast<std::uintptr_t>(&DispatchDualHook)},
-    {kAppendSite, 0, reinterpret_cast<std::uintptr_t>(&AppendWireHook)},
-};
-
-SIZE_T PatchSize(const Patch& patch)
+bool InstallCallbacks(const Callback* callbacks, std::size_t count)
 {
-    return patch.original ? 5 : sizeof(kAppendBytes);
+    constexpr std::size_t kMaxCallbacks = 4;
+    DWORD protections[kMaxCallbacks]{};
+    if (count > kMaxCallbacks)
+        return false;
+
+    std::size_t opened = 0;
+    for (; opened < count; ++opened)
+    {
+        const auto& entry = callbacks[opened];
+        auto* slot = Address(entry.slot);
+        MEMORY_BASIC_INFORMATION region{};
+        if (Field<const void*>(slot) != Address(entry.original) ||
+            !VirtualQuery(slot, &region, sizeof(region)) ||
+            region.AllocationBase != image || region.Type != MEM_IMAGE ||
+            (region.Protect != PAGE_READONLY && region.Protect != PAGE_READWRITE) ||
+            !VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &protections[opened]))
+            break;
+    }
+
+    std::size_t installed = 0;
+    if (opened == count)
+    {
+        for (; installed < count; ++installed)
+        {
+            const auto& entry = callbacks[installed];
+            auto* slot = reinterpret_cast<void* volatile*>(Address(entry.slot));
+            if (InterlockedCompareExchangePointer(slot, entry.replacement, Address(entry.original)) !=
+                Address(entry.original))
+                break;
+        }
+    }
+
+    const bool ready = installed == count;
+    if (!ready)
+    {
+        while (installed > 0)
+        {
+            const auto& entry = callbacks[--installed];
+            auto* slot = reinterpret_cast<void* volatile*>(Address(entry.slot));
+            InterlockedCompareExchangePointer(slot, Address(entry.original), entry.replacement);
+        }
+    }
+
+    while (opened > 0)
+    {
+        --opened;
+        DWORD ignored;
+        VirtualProtect(Address(callbacks[opened].slot), sizeof(void*), protections[opened], &ignored);
+    }
+    return ready;
 }
+
+enum class ScopeKind { Aim, Availability, Fire, Impact };
+
+jc2::WireList ReadWireList(const void* device)
+{
+    __try
+    {
+        return {Field<jc2::WireNode*>(device, 0x120), Field<unsigned>(device, 0x124)};
+    }
+    __except (jc2::AccessFault(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+    {
+        return {};
+    }
+}
+
+class WireScope
+{
+public:
+    WireScope(const jc2::Player& player, const void* owner, ScopeKind kind)
+    {
+        if (!player.device || player.character != owner || scoped)
+            return;
+        if (GetCurrentThreadId() != static_cast<DWORD>(InterlockedCompareExchange(&gameThread, 0, 0)))
+        {
+            LogOnce(OffThread, "Grapple callback ran outside the player controller thread. Using native behavior.\r\n");
+            return;
+        }
+
+        scoped = true;
+        device = player.device;
+        saved = jc2::PausePair(ReadWireList(device), Address(kWireVtable));
+        if (kind == ScopeKind::Fire)
+        {
+            Log(saved.wire ? "Grapple pressed with a live tether.\r\n"
+                           : "Grapple pressed with no live tether.\r\n");
+        }
+        else if (kind == ScopeKind::Impact)
+        {
+            impact = true;
+            LogOnce(LocalImpact, "Entered the local player's grapple impact callback.\r\n");
+        }
+    }
+
+    ~WireScope()
+    {
+        if (!device)
+            return;
+
+        if (saved.wire)
+        {
+            const auto player = LocalPlayer();
+            const auto result = player.device == device
+                ? jc2::ResumePair(ReadWireList(device), saved, Address(kWireVtable))
+                : jc2::ResumeResult::Changed;
+            if (result == jc2::ResumeResult::Replaced)
+                Log("Replaced the previous tether.\r\n");
+            else if (result == jc2::ResumeResult::Preserved && impact)
+                Log("Preserved the live tether through grapple impact.\r\n");
+            else if (result == jc2::ResumeResult::Changed)
+                Log("The native wire changed before it could be restored.\r\n");
+        }
+        scoped = false;
+    }
+
+    WireScope(const WireScope&) = delete;
+    WireScope& operator=(const WireScope&) = delete;
+
+private:
+    void* device{};
+    jc2::PausedWire saved{};
+    bool impact{};
+};
+
+const void* CharacterFromInterface(const void* interface)
+{
+    return interface ? static_cast<const BYTE*>(interface) - 0xf0 : nullptr;
+}
+
+bool __fastcall CanFire(void* action, void*, const void* characterInterface)
+{
+    const WireScope scope(LocalPlayer(), CharacterFromInterface(characterInterface), ScopeKind::Availability);
+    return reinterpret_cast<NativeCanFire>(Address(kCanFire))(action, characterInterface);
+}
+
+void __fastcall Fire(void* action, void*, const void* characterReference)
+{
+    const WireScope scope(LocalPlayer(), CharacterFromInterface(Field<const void*>(characterReference)),
+                          ScopeKind::Fire);
+    reinterpret_cast<NativeFire>(Address(kFire))(action, characterReference);
+}
+
+void __fastcall Impact(void* hook, void*, void* hit, void* object, void* contact)
+{
+    const WireScope scope(LocalPlayer(), Field<const void*>(hook, 0xe4), ScopeKind::Impact);
+    reinterpret_cast<NativeImpact>(Address(kImpact))(hook, hit, object, contact);
+}
+
+void __fastcall UpdateAim(void* controller, void*)
+{
+    const auto nativeAim = reinterpret_cast<NativeAim>(Address(kAim));
+    const auto player = LocalPlayer();
+    const auto* owner = Field<const void*>(controller, 0x40);
+    if (player.device && owner == player.character &&
+        InterlockedCompareExchange(&gameplayInstall, 1, 0) == 0)
+    {
+        InterlockedExchange(&gameThread, static_cast<LONG>(GetCurrentThreadId()));
+        const Callback callbacks[]{
+            {0xec3ae4, kCanFire, reinterpret_cast<void*>(&CanFire)},
+            {0xec3aec, kFire, reinterpret_cast<void*>(&Fire)},
+            {0xeba87c, kImpact, reinterpret_cast<void*>(&Impact)},
+        };
+        const bool ready = InstallCallbacks(callbacks, ARRAYSIZE(callbacks));
+        InterlockedExchange(&gameplayInstall, ready ? 2 : -1);
+        Log(ready ? "Gameplay callbacks attached on the player controller thread.\r\n"
+                  : "Gameplay callback slots are unavailable. Using native grapple behavior.\r\n");
+    }
+
+    if (InterlockedCompareExchange(&gameplayInstall, 0, 0) != 2)
+    {
+        nativeAim(controller);
+        return;
+    }
+    const WireScope scope(player, owner, ScopeKind::Aim);
+    nativeAim(controller);
+}
+
 
 bool SupportedImage()
 {
@@ -259,60 +307,26 @@ bool SupportedImage()
         nt->FileHeader.TimeDateStamp != kTimestamp || nt->OptionalHeader.SizeOfImage != kImageSize)
         return false;
 
-    for (const auto& patch : patches)
-    {
-        const auto* call = Address(patch.site);
-        if (!patch.original)
-        {
-            if (std::memcmp(call, kAppendBytes, sizeof(kAppendBytes)) != 0)
-                return false;
-            continue;
-        }
-        std::uint32_t displacement;
-        std::memcpy(&displacement, call + 1, sizeof(displacement));
-        if (*call != 0xe8 || patch.site + 5 + displacement != patch.original)
-            return false;
-    }
     return true;
 }
 
-bool Install()
+DWORD WINAPI WaitForPlayer(void*)
 {
-    DWORD protections[ARRAYSIZE(patches)];
-    unsigned unlocked = 0;
-    for (const auto& patch : patches)
+    void* previousDevice = nullptr;
+    for (;;)
     {
-        if (!VirtualProtect(Address(patch.site), PatchSize(patch), PAGE_EXECUTE_READWRITE,
-                            &protections[unlocked]))
+        const auto player = LocalPlayer();
+        if (player.device && player.device == previousDevice)
             break;
-        ++unlocked;
+        previousDevice = player.device;
+        Sleep(50);
     }
 
-    const bool ready = unlocked == ARRAYSIZE(patches);
-    if (ready)
-    {
-        for (const auto& patch : patches)
-        {
-            auto* call = Address(patch.site);
-            const auto displacement = static_cast<std::uint32_t>(
-                patch.replacement - reinterpret_cast<std::uintptr_t>(call + 5));
-            if (!patch.original)
-            {
-                *call = 0xe8;
-                std::memset(call + 5, 0x90, sizeof(kAppendBytes) - 5);
-            }
-            std::memcpy(call + 1, &displacement, sizeof(displacement));
-            FlushInstructionCache(GetCurrentProcess(), call, PatchSize(patch));
-        }
-    }
-    while (unlocked > 0)
-    {
-        --unlocked;
-        DWORD ignored;
-        const auto& patch = patches[unlocked];
-        VirtualProtect(Address(patch.site), PatchSize(patch), protections[unlocked], &ignored);
-    }
-    return ready;
+    const Callback aim{0xe4cd68, kAim, reinterpret_cast<void*>(&UpdateAim)};
+    Log(InstallCallbacks(&aim, 1)
+        ? "Live player found. Waiting for the native player controller update.\r\n"
+        : "Independent Tether: player controller callback slot is unavailable.\r\n");
+    return 0;
 }
 }
 
@@ -329,6 +343,10 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log(Install() ? "Independent Tether 0.1.2 preview: hooks installed.\r\n"
-                  : "Independent Tether: could not change code protection.\r\n");
+    Log("Independent Tether 0.1.3 preview: waiting for a live player controller.\r\n");
+    const HANDLE worker = CreateThread(nullptr, 0, WaitForPlayer, nullptr, 0, nullptr);
+    if (worker)
+        CloseHandle(worker);
+    else
+        Log("Independent Tether: could not start the player readiness check.\r\n");
 }

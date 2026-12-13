@@ -2,7 +2,7 @@
 
 Preview for the Win32 Steam executable 1.0.0.2. Use the bound Grapple action for traversal and Dual-Hook. Rico can grapple while one completed tether stays connected. A successful new tether replaces the previous one.
 
-Advanced Configurator's diagnostics and native call sites show that its multi-tether feature preserves completed wires across the fire and impact callbacks by restoring their lifetime in the existing wire list. JC2 already tracks Rico's current wire separately from that list. This plugin uses the native list and stops the stock grapple checks from treating a finished tether as Rico's current line. On release, the native target finder checks for a second anchor before the dual-hook action starts.
+The ASI attaches its grapple callbacks on the first update of a live player controller. It changes callback pointers on non-executable pages. During a player grapple, it preserves the completed wire across the game's aim, fire, and impact callbacks on the controller thread. The game handles target selection, Dual-Hook input, and wire cleanup.
 
 See [installation and playtest steps](INSTALL.md).
 
@@ -20,5 +20,5 @@ On first run, review the license in `ProcDump.log`. If you agree, run `& .\build
 cmake -S . -B build -A Win32
 cmake --build build --config RelWithDebInfo
 ctest --test-dir build -C RelWithDebInfo --output-on-failure
-cmake --install build --config RelWithDebInfo --prefix releases/0.1.2-preview
+cmake --install build --config RelWithDebInfo --prefix releases/0.1.3-preview
 ```

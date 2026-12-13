@@ -3,11 +3,11 @@
 1. Exit Just Cause 2.
 2. Copy `JC2IndependentTether.asi` and `JC2IndependentTether.ini` next to `JustCause2.exe`. Use a Win32 ASI loader that calls `InitializeASI`.
 3. For the first playtest, move `JC2AdvancedConfigurator.asi` out of the game folder if it is installed. Keep the ASI loader in place.
-4. Start the game and check that `JC2IndependentTether.log` reports that the hooks installed.
+4. Start the game and check that `JC2IndependentTether.log` reports that the preview is waiting for a live player controller.
 
 # Playtest
 
-Load the same save from the main menu before testing the grapple. To capture another exit during loading, use the ProcDump steps in the project README.
+Load the same save from the main menu. Check that the log reports gameplay callbacks attached before testing the grapple. To capture another exit during loading, use the ProcDump steps in the project README.
 
 1. Tap Grapple at a wall and check that Rico reels in.
 2. Hold Grapple on a movable prop, aim at a second target, and release. Check that the prop tethers to the second target.
