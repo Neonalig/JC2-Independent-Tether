@@ -55,6 +55,7 @@ std::atomic<const void*> grappleOwner{nullptr};
 std::atomic<DWORD> grapplePressedAt{0};
 std::atomic<const void*> deferredWire{nullptr};
 std::atomic<const void*> replayWire{nullptr};
+std::atomic<const void*> dualShotWire{nullptr};
 std::atomic<DWORD> wallReelStarted{0};
 std::atomic<void*> pendingRelease{nullptr};
 std::atomic<bool> localImpactRunning{false};
@@ -292,6 +293,26 @@ jc2::WireList ReadWireList(const void* device)
     }
 }
 
+bool IsCompletedPair(jc2::WireList list, const void* wire)
+{
+    if (!list.sentinel || list.count > jc2::kMaxWireNodes)
+        return false;
+    __try
+    {
+        const auto* node = list.sentinel->previous;
+        for (unsigned index = 0; node && node != list.sentinel && index < list.count; ++index)
+        {
+            if (node->wire == wire)
+                return node->wire->vtable == Address(kWireVtable) && node->wire->IsLivePair();
+            node = node->previous;
+        }
+    }
+    __except (jc2::AccessFault(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+    {
+    }
+    return false;
+}
+
 class WireScope
 {
 public:
@@ -379,27 +400,73 @@ unsigned MovementState(const void* character)
     return *reinterpret_cast<StateToken>(Address(0x7f5240))(character, 0);
 }
 
+struct Point
+{
+    float x, y, z;
+};
+
+float DistanceSquared(const Point& a, const Point& b)
+{
+    const float x = a.x - b.x;
+    const float y = a.y - b.y;
+    const float z = a.z - b.z;
+    return x * x + y * y + z * z;
+}
+
+const void* LocalAimSensor()
+{
+    const auto* manager = Field<const void*>(Address(kPlayerManager));
+    const auto* entry = manager ? Field<const void*>(manager, 0x3570) : nullptr;
+    return entry ? Field<const void*>(entry, 0x184) : nullptr;
+}
+
+const char* AnchorKind(const void* object)
+{
+    if (!object)
+        return "world geometry";
+    __try
+    {
+        using ClassToken = const void*(__cdecl*)();
+        using IsClass = bool(__thiscall*)(const void*, const void*);
+        const auto* component = static_cast<const BYTE*>(object) + 4;
+        const auto* table = Field<const void*>(component);
+        const auto isClass = Field<IsClass>(table, 8);
+        if (isClass(component, reinterpret_cast<ClassToken>(Address(0x5265b0))()))
+            return "vehicle";
+        if (isClass(component, reinterpret_cast<ClassToken>(Address(0x56aec0))()))
+            return "character";
+        return "world object";
+    }
+    __except (jc2::AccessFault(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+    {
+        return "unknown object";
+    }
+}
+
+void LogAnchor(const char* label, const char* kind, const void* object, const Point& hit, const void* character)
+{
+    if (!loggingEnabled)
+        return;
+    const auto rico = Field<Point>(character, 0x18c);
+    char message[256];
+    std::snprintf(message, sizeof(message),
+                  "%s attached to %s (%p) at (%.2f, %.2f, %.2f). Rico at (%.2f, %.2f, %.2f).\r\n",
+                  label, kind, object, hit.x, hit.y, hit.z, rico.x, rico.y, rico.z);
+    Log(message);
+}
+
 void ReplayHookHit(const jc2::Player& player)
 {
     const auto* wire = replayWire.exchange(nullptr);
     if (!wire || player.character != grappleOwner.load() || ActiveWire(player.device) != wire)
     {
+        if (wire && wallReelStarted.load())
+            Log("The wall release removed the first anchor before the reel could start.\r\n");
         wallReelStarted.store(0);
         return;
     }
     const auto started = wallReelStarted.load();
     const auto movement = MovementState(player.character);
-    if (started && movement == Field<unsigned>(Address(0x1196858)))
-    {
-        if (GetTickCount() - started < 1500)
-            replayWire.store(wire);
-        else
-        {
-            wallReelStarted.store(0);
-            Log("The wall transition timed out before the native reel.\r\n");
-        }
-        return;
-    }
     using InWallState = bool(__thiscall*)(const void*);
     if (auto* state = Field<BYTE*>(player.character, 0xa34))
         state[0x2b4] = reinterpret_cast<InWallState>(Address(0x7ebc20))(player.character);
@@ -409,12 +476,17 @@ void ReplayHookHit(const jc2::Player& player)
         Log("Grapple released. The movement layer accepted the native reel.\r\n");
         return;
     }
+    if (started && GetTickCount() - started < 1500)
+    {
+        replayWire.store(wire);
+        return;
+    }
     if (!started && (movement == Field<unsigned>(Address(0x11970bc)) ||
                      movement == Field<unsigned>(Address(0x1196e08))))
     {
-        // Play the native wall exit animation using the anchor that already landed.
+        // Drop from the current grip before reeling toward the hook that already landed.
         wallReelStarted.store(GetTickCount());
-        if (SendCharacterEvent(player.character, 0x1196f64, 0))
+        if (SendCharacterEvent(player.character, 0x1196830, 0))
         {
             replayWire.store(wire);
             Log("Grapple released. Leaving the wall to reel toward the first anchor.\r\n");
@@ -431,12 +503,6 @@ bool DispatchHookEvent(void* layer, const void* event, void* next)
     {
         if ((event == Address(0x1196650) && layer == Field<void*>(wallShotOwner, 0x48c)) ||
             (event == Address(0x1196bc8) && layer == Field<void*>(wallShotOwner, 0x49c)))
-            return true;
-    }
-    if (event == Address(0x1196f2c) && wallReelStarted.load())
-    {
-        const auto* owner = grappleOwner.load();
-        if (owner && layer == Field<void*>(owner, 0x49c))
             return true;
     }
     if (grappleImpactDevice && grappleAction.load() && event == Address(0x1196b7c))
@@ -507,17 +573,35 @@ bool HaveSecondAnchor(void* device)
     reinterpret_cast<ResolveTarget>(Address(0x76f1d0))(device);
     const auto* target = Field<const BYTE*>(device, 0x214);
     const auto* wire = static_cast<const jc2::Wire*>(ActiveWire(device));
-    if (!target || !wire || !wire->endpointsBegin)
+    if (!wire || !wire->endpointsBegin)
     {
-        Log("Grapple release did not resolve a second anchor.\r\n");
+        Log("Grapple release found no attached first anchor.\r\n");
         return false;
     }
     const auto* first = wire->endpointsBegin;
-    const float x = Field<float>(first, 8) - Field<float>(target, 8);
-    const float y = Field<float>(first, 12) - Field<float>(target, 12);
-    const float z = Field<float>(first, 16) - Field<float>(target, 16);
+    const float samePoint = Field<float>(Address(0xeba07c));
+    if (!target)
+    {
+        const auto* aim = LocalAimSensor();
+        const float fraction = aim ? Field<float>(aim, 0x18) : 1.0f;
+        if (!(fraction >= 0 && fraction < 1))
+        {
+            Log("Grapple release found no second anchor in the crosshair ray.\r\n");
+            return false;
+        }
+        using EndpointWorldPosition = Point*(__thiscall*)(const void*, Point*);
+        Point firstWorld{};
+        reinterpret_cast<EndpointWorldPosition>(Address(0x5eb3f0))(first, &firstWorld);
+        if (DistanceSquared(firstWorld, Field<Point>(aim, 0x44)) > samePoint)
+        {
+            Log("The crosshair ray hit a distinct surface. Using the stock second shot.\r\n");
+            return true;
+        }
+        Log("The crosshair ray hit the first anchor again.\r\n");
+        return false;
+    }
     const bool distinct = Field<const void*>(first) != Field<const void*>(target) ||
-                          x * x + y * y + z * z > Field<float>(Address(0xeba07c));
+                          DistanceSquared(Field<Point>(first, 8), Field<Point>(target, 8)) > samePoint;
     if (!distinct)
     {
         Log("Grapple release resolved the first anchor again.\r\n");
@@ -589,6 +673,7 @@ bool __fastcall UpdateFire(void* action, void*, const void* reference, void* inp
         }
         // The stock dual action needs the upper-body hook-hit transition.
         Log("Grapple released with a second anchor. Running the stock dual-hook action.\r\n");
+        dualShotWire.store(wire);
         checkingDualEvent = true;
         const bool finished = native(action, reference, input, dt);
         checkingDualEvent = false;
@@ -601,6 +686,7 @@ bool __fastcall UpdateFire(void* action, void*, const void* reference, void* inp
 
     grappleAction.store(nullptr);
     deferredWire.store(nullptr);
+    dualShotWire.store(nullptr);
     if (!cancelled && !wire && (mode == HoldFirst || mode == AimSecond))
         Log("Grapple released before a first anchor attached.\r\n");
     if (!cancelled && (mode == AimSecond || wire))
@@ -631,6 +717,7 @@ void __fastcall Fire(void* action, void*, const void* characterReference)
         Field<BYTE>(action, 0x31) && !Field<BYTE>(action, 0x33))
     {
         replayWire.store(nullptr);
+        dualShotWire.store(nullptr);
         wallReelStarted.store(0);
         deferredWire.store(nullptr);
         grapplePressedAt.store(GetTickCount());
@@ -644,6 +731,12 @@ void __fastcall Impact(void* hook, void*, void* hit, void* object, void* contact
     const auto player = LocalPlayer();
     const auto* owner = Field<const void*>(hook, 0xe4);
     const WireScope scope(player, owner, ScopeKind::Impact);
+    const bool trace = loggingEnabled && player.device && owner == player.character && hit;
+    const auto* before = trace ? ActiveWire(player.device) : nullptr;
+    const auto* expected = dualShotWire.load();
+    const auto* hitObject = trace && object ? Field<const void*>(object) : nullptr;
+    const auto* kind = trace ? AnchorKind(hitObject) : nullptr;
+    const auto position = trace ? Field<Point>(hit) : Point{};
     auto* previousDevice = grappleImpactDevice;
     const auto* previousWire = landedWire;
     auto* firstAction = grappleAction.load();
@@ -661,10 +754,26 @@ void __fastcall Impact(void* hook, void*, void* hit, void* object, void* contact
             reinterpret_cast<ClearTarget>(Address(0x84cbb0))(grappleImpactDevice);
             deferredWire.store(landedWire);
             Log("The first hook landed. Waiting for Grapple release before reeling.\r\n");
+            if (trace)
+                LogAnchor("First anchor", kind, hitObject, position, owner);
         }
         else if (grappleAction.load() == firstAction)
             Log("The first hook hit without attaching an anchor.\r\n");
         localImpactRunning.store(false);
+    }
+    if (trace)
+    {
+        const auto* after = ActiveWire(player.device);
+        if (before && before == expected && !after)
+        {
+            dualShotWire.compare_exchange_strong(expected, nullptr);
+            if (IsCompletedPair(ReadWireList(player.device), before))
+                LogAnchor("Second anchor", kind, hitObject, position, owner);
+            else
+                Log("The stock second shot ended without a completed pair.\r\n");
+        }
+        else if (!grappleImpactDevice && after && after != before)
+            LogAnchor("Player grapple", kind, hitObject, position, owner);
     }
     landedWire = previousWire;
     grappleImpactDevice = previousDevice;
@@ -786,7 +895,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log("Independent Tether 0.1.13 preview: waiting for a live player controller.\r\n");
+    Log("Independent Tether 0.1.14 preview: waiting for a live player controller.\r\n");
     const HANDLE worker = CreateThread(nullptr, 0, WaitForPlayer, nullptr, 0, nullptr);
     if (worker)
         CloseHandle(worker);
