@@ -185,12 +185,10 @@ void LogCallback(const Callback& entry, const char* message, const void* target,
     Log(line);
 }
 
-bool InstallCallbacks(const Callback* callbacks, std::size_t count)
+template <std::size_t Capacity>
+bool InstallCallbacks(const Callback (&callbacks)[Capacity], std::size_t count = Capacity)
 {
-    constexpr std::size_t kMaxCallbacks = 4;
-    DWORD protections[kMaxCallbacks]{};
-    if (count > kMaxCallbacks)
-        return false;
+    DWORD protections[Capacity]{};
 
     std::size_t opened = 0;
     for (; opened < count; ++opened)
@@ -1056,7 +1054,7 @@ void __fastcall UpdateAim(void* controller, void*)
             {"World impact", 0xeba878, 0xa3b0b0, reinterpret_cast<void*>(&WorldImpact), &nextWorldImpact},
             {"Wire update", 0xeba9d4, 0x6a72e0, reinterpret_cast<void*>(&WireTick), &nextWireTick},
         };
-        const bool ready = InstallCallbacks(callbacks, ARRAYSIZE(callbacks));
+        const bool ready = InstallCallbacks(callbacks);
         InterlockedExchange(&gameplayInstall, ready ? 2 : -1);
         Log(ready ? "Gameplay callbacks attached on the player controller thread.\r\n"
                   : "Gameplay callback slots are unavailable. Using native grapple behavior.\r\n");
@@ -1120,8 +1118,8 @@ DWORD WINAPI WaitForPlayer(void*)
         Sleep(50);
     }
 
-    const Callback aim{"Aim", 0xe4cd68, kAim, reinterpret_cast<void*>(&UpdateAim), &nextAim};
-    Log(InstallCallbacks(&aim, 1)
+    const Callback aim[]{{"Aim", 0xe4cd68, kAim, reinterpret_cast<void*>(&UpdateAim), &nextAim}};
+    Log(InstallCallbacks(aim)
         ? "Live player found. Waiting for the native player controller update.\r\n"
         : "Independent Tether: player controller callback slot is unavailable.\r\n");
     return 0;
@@ -1141,7 +1139,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log("Independent Tether 0.1.17 preview: waiting for a live player controller.\r\n");
+    Log("Independent Tether 0.1.18 preview: waiting for a live player controller.\r\n");
     const HANDLE worker = CreateThread(nullptr, 0, WaitForPlayer, nullptr, 0, nullptr);
     if (worker)
         CloseHandle(worker);
