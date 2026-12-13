@@ -59,6 +59,7 @@ std::atomic<void*> grappleAction{nullptr};
 std::atomic<void*> wallShotAction{nullptr};
 std::atomic<const void*> grappleOwner{nullptr};
 std::atomic<DWORD> grapplePressedAt{0};
+std::atomic<bool> releasedBeforeContact{false};
 std::atomic<const void*> deferredWire{nullptr};
 std::atomic<const void*> replayWire{nullptr};
 std::atomic<const void*> dualShotWire{nullptr};
@@ -780,7 +781,10 @@ bool HaveSecondAnchor(void* device, const jc2::Wire* wire)
         using EndpointWorldPosition = Point*(__thiscall*)(const void*, Point*);
         Point firstWorld{};
         reinterpret_cast<EndpointWorldPosition>(Address(0x5eb3f0))(first, &firstWorld);
-        if (DistanceSquared(firstWorld, Field<Point>(aim, 0x44)) > samePoint)
+        // The straight aim ray and the travelling hook can hit slightly different points on static geometry.
+        constexpr float worldContactToleranceSquared = 0.5f * 0.5f;
+        const auto tolerance = Field<const void*>(first) ? samePoint : worldContactToleranceSquared;
+        if (DistanceSquared(firstWorld, Field<Point>(aim, 0x44)) > tolerance)
         {
             Log("The crosshair ray hit a distinct surface. Using the stock second shot.\r\n");
             return true;
@@ -840,15 +844,15 @@ bool __fastcall UpdateFire(void* action, void*, const void* reference, void* inp
     }
 
     const bool cancelled = Field<BYTE>(action, 0x33) != 0;
-    if (!cancelled && (mode == HoldFirst || mode == AimSecond) && localImpactRunning.load())
-        return false;
-
+    const bool aiming = !cancelled && (mode == HoldFirst || mode == AimSecond);
     const auto* wire = deferredWire.load();
-    if (!cancelled && (mode == HoldFirst || mode == AimSecond) && !wire &&
-        GetTickCount() - grapplePressedAt.load() < 1200)
+    if (aiming && !wire && !releasedBeforeContact.exchange(true))
+        Log("Grapple released before impact. Waiting for the first anchor to reel.\r\n");
+    if (aiming && (localImpactRunning.load() ||
+        (!wire && GetTickCount() - grapplePressedAt.load() < 1200)))
         return false;
 
-    if (!cancelled && wire && (mode == HoldFirst || mode == AimSecond) &&
+    if (aiming && wire && !releasedBeforeContact.load() &&
         HaveSecondAnchor(player.device, static_cast<const jc2::Wire*>(wire)))
     {
         if (mode == HoldFirst)
@@ -911,6 +915,7 @@ void __fastcall Fire(void* action, void*, const void* characterReference)
         wallReelStarted.store(0);
         deferredWire.store(nullptr);
         grapplePressedAt.store(GetTickCount());
+        releasedBeforeContact.store(false);
         grappleOwner.store(owner);
         grappleAction.store(action);
     }
@@ -1139,7 +1144,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log("Independent Tether 0.1.18 preview: waiting for a live player controller.\r\n");
+    Log("Independent Tether 0.1.19 preview: waiting for a live player controller.\r\n");
     const HANDLE worker = CreateThread(nullptr, 0, WaitForPlayer, nullptr, 0, nullptr);
     if (worker)
         CloseHandle(worker);
