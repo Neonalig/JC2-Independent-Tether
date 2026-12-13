@@ -2,7 +2,7 @@
 
 Preview for the Win32 Steam executable 1.0.0.2. Hold Grapple to mark the first anchor. Release with a second anchor to tether the pair, or release into empty space to grapple Rico to the first anchor. A successful new tether replaces the previous one. Bind Release Tether in the game's Key Mapping menu.
 
-The ASI attaches its grapple callbacks on the first update of a live player controller. It changes callback pointers on non-executable pages. Gameplay callbacks capture the aim samples. The stock fire action launches a player grapple after release. The player controller commits a dual tether when both anchors are valid.
+The ASI attaches its grapple callbacks on the first update of a live player controller. It changes callback pointers on non-executable pages. The stock hook projectile can land while Grapple is held. Its reel events wait for release. With two anchors, the stock dual-hook action handles the second shot and completes the tether.
 
 See [installation and playtest steps](INSTALL.md).
 
@@ -20,16 +20,18 @@ On first run, review the license in `ProcDump.log`. If you agree, run `& .\build
 cmake -S . -B build -A Win32
 cmake --build build --config RelWithDebInfo
 ctest --test-dir build -C RelWithDebInfo --output-on-failure
-cmake --install build --config RelWithDebInfo --prefix releases/0.1.9-preview
+cmake --install build --config RelWithDebInfo --prefix releases/0.1.10-preview
 ```
 
-Close JC2 before installing the key-mapping row. Use the game folder from your Steam library. The tool backs up the affected bytes from the stock archives to `JC2IndependentTether.frontend.bak` in the game folder.
+Stage the compressed frontend override from the matching Steam archives.
 
 ```powershell
-python tools/Build-NativeControls.py "<Just Cause 2 install directory>" --install-archive
+python tools/Build-NativeControls.py "<Just Cause 2 install directory>" releases/0.1.10-preview
 ```
 
-Restore the stock key-mapping screen from that backup with JC2 closed.
+Add `--probe` and use an empty staging folder to generate a diagnostic override. It prefixes the existing Grappling Hook row with `[PC4 BLZ]` for a visual check.
+
+Restore a stock archive modified by preview 0.1.9 with JC2 closed.
 
 ```powershell
 python tools/Build-NativeControls.py "<Just Cause 2 install directory>" --restore-archive

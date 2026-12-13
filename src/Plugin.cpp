@@ -4,11 +4,9 @@
 #include <Windows.h>
 
 #include <atomic>
-#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cwchar>
-#include <cstring>
 
 namespace
 {
@@ -29,9 +27,9 @@ using NativeAim = void(__thiscall*)(void*);
 using NativeCanFire = bool(__thiscall*)(void*, const void*);
 using NativeFire = void(__thiscall*)(void*, const void*);
 using NativeImpact = void(__thiscall*)(void*, void*, void*, void*);
-using NativeActionUpdate = bool(__thiscall*)(void*, const void*, void*, float);
+using NativeUpdateFire = bool(__thiscall*)(void*, const void*, void*, float);
+using NativeEvent = bool(__thiscall*)(void*, const void*);
 using NativeInput = const void*(__thiscall*)(void*, unsigned);
-using NativeWireUpdate = void(__thiscall*)(jc2::Wire*, float, const void*);
 
 BYTE* image;
 HANDLE logFile = INVALID_HANDLE_VALUE;
@@ -39,6 +37,7 @@ bool loggingEnabled = true;
 volatile LONG initialized;
 volatile LONG observed;
 volatile LONG gameplayInstall;
+volatile LONG timingInstall;
 volatile LONG gameThread;
 SRWLOCK wireLock = SRWLOCK_INIT;
 thread_local bool scoped;
@@ -47,55 +46,27 @@ void* nextCanFire;
 void* nextFire;
 void* nextImpact;
 void* nextFireUpdate;
-void* nextWireUpdate;
-std::atomic<bool> gestureReady{false};
+void* nextHookEvent;
+void* nextMovementEvent;
+std::atomic<bool> releaseLogicReady{false};
+std::atomic<void*> grappleAction{nullptr};
+std::atomic<const void*> grappleOwner{nullptr};
+std::atomic<DWORD> grapplePressedAt{0};
+std::atomic<const void*> deferredWire{nullptr};
+std::atomic<const void*> replayWire{nullptr};
 std::atomic<void*> pendingRelease{nullptr};
-std::atomic<jc2::Wire*> pendingWireTrace{nullptr};
+std::atomic<bool> localImpactRunning{false};
+thread_local void* grappleImpactDevice;
+thread_local const void* landedWire;
 
-struct Vec3
+enum FireMode : unsigned
 {
-    float x, y, z;
-
-    bool operator==(const Vec3& other) const
-    {
-        return x == other.x && y == other.y && z == other.z;
-    }
-};
-
-struct GrappleGesture
-{
-    const void* character;
-    void* device;
-    void* action;
-    void* firstAnchor;
-    Vec3 firstAim;
-    bool firing;
-};
-
-SRWLOCK gestureLock = SRWLOCK_INIT;
-GrappleGesture gesture{};
-
-enum class GrappleMode : unsigned
-{
-    AlignShot = 1,
-    LaunchShot = 2,
     GroundFlight = 3,
-    GroundShot = 4,
-    WallShot = 5,
     WallFlight = 6,
     Attached = 8,
-    DirectFlight = 10
+    AimSecond = 9,
+    HoldFirst = 10
 };
-
-struct ReleasedGrapple
-{
-    const void* character;
-    void* device;
-    void* first;
-    void* second;
-};
-
-ReleasedGrapple releasedGrapple{};
 
 enum Trace : LONG
 {
@@ -104,7 +75,7 @@ enum Trace : LONG
     LocalFire = 1 << 2,
     LocalImpact = 1 << 3,
     Overlap = 1 << 4,
-    LocalFireUpdate = 1 << 5
+    WaitingForLayers = 1 << 5
 };
 
 BYTE* Address(std::uint32_t virtualAddress)
@@ -380,254 +351,167 @@ const void* CharacterFromInterface(const void* interface)
     return interface ? static_cast<const BYTE*>(interface) - 0xf0 : nullptr;
 }
 
-const void* CharacterFromReference(const void* reference)
-{
-    return CharacterFromInterface(Field<const void*>(reference));
-}
-
 unsigned InputPhase(void* input, unsigned action)
 {
-    if (!input)
-        return 0;
-    const auto* state = reinterpret_cast<NativeInput>(Address(0x984140))(input, action);
+    const auto* state = input ? reinterpret_cast<NativeInput>(Address(0x984140))(input, action) : nullptr;
     return state ? Field<BYTE>(state, 3) & 7 : 0;
+}
+
+const void* ActiveWire(const void* device)
+{
+    return Field<const void*>(device, 0x128);
+}
+
+void ReplayHookHit(const jc2::Player& player)
+{
+    if (const auto* wire = replayWire.exchange(nullptr);
+        wire && player.character == grappleOwner.load() && ActiveWire(player.device) == wire)
+    {
+        using Dispatch = bool(__thiscall*)(const void*, const void*, unsigned);
+        using InWallState = bool(__thiscall*)(const void*);
+        const auto dispatch = reinterpret_cast<Dispatch>(Address(0x73f7f0));
+        dispatch(player.character, Address(0x11968a8), 2);
+        if (auto* state = Field<BYTE*>(player.character, 0xa34))
+            state[0x2b4] = reinterpret_cast<InWallState>(Address(0x7ebc20))(player.character);
+        dispatch(player.character, Address(0x1196b7c), 0);
+        Log("Grapple released. Started the native reel.\r\n");
+    }
+}
+
+bool DispatchHookEvent(void* layer, const void* event, void* next)
+{
+    if (grappleImpactDevice && grappleAction.load() &&
+        (event == Address(0x11968a8) || event == Address(0x1196b7c)))
+    {
+        if (const auto* wire = ActiveWire(grappleImpactDevice))
+        {
+            landedWire = wire;
+            return true;
+        }
+    }
+    return reinterpret_cast<NativeEvent>(next)(layer, event);
+}
+
+bool __fastcall HookEvent(void* layer, void*, const void* event)
+{
+    return DispatchHookEvent(layer, event, nextHookEvent);
+}
+
+bool __fastcall MovementEvent(void* layer, void*, const void* event)
+{
+    return DispatchHookEvent(layer, event, nextMovementEvent);
+}
+
+Callback EventCallback(const void* character, unsigned offset, void* replacement, void** next)
+{
+    const auto* layer = Field<const void*>(character, offset);
+    const auto* slot = layer ? Field<const void*>(layer) : nullptr;
+    const auto base = reinterpret_cast<std::uintptr_t>(image);
+    const auto location = reinterpret_cast<std::uintptr_t>(slot) - base;
+    if (!slot || location >= kImageSize - sizeof(void*))
+        return {};
+    const auto* method = Field<const void*>(slot);
+    const auto target = reinterpret_cast<std::uintptr_t>(method) - base;
+    MEMORY_BASIC_INFORMATION region{};
+    if (target >= kImageSize || !VirtualQuery(method, &region, sizeof(region)) ||
+        region.AllocationBase != image || region.Protect != PAGE_EXECUTE_READ)
+        return {};
+    return {"Hook hit event", kPreferredBase + location, kPreferredBase + target, replacement, next};
 }
 
 bool ReleaseTetherPressed(const void* character)
 {
-    __try
-    {
-        const auto* inputManager = Field<const void*>(Address(0x1196074));
-        if (!inputManager)
-            return false;
-        const unsigned context = Field<unsigned>(inputManager, 0x164);
-        if (context == 2 || context == 3)
-            return false;
-
-        const auto* manager = Field<const void*>(Address(kPlayerManager));
-        const auto* entry = manager ? Field<const void*>(manager, 0x3570) : nullptr;
-        if (!entry || Field<const void*>(entry, 0x48) != character)
-            return false;
-        const auto* input = Field<const void*>(entry, 0x188);
-        return input && InputPhase(Field<void*>(input, 4), kReleaseTetherAction) == 2;
-    }
-    __except (jc2::AccessFault(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
-    {
-        return false;
-    }
-}
-
-void*& TargetSlot(void* device)
-{
-    return *reinterpret_cast<void**>(static_cast<BYTE*>(device) + 0x214);
-}
-
-Vec3 AnchorPosition(const void* anchor)
-{
-    using Position = void(__thiscall*)(const void*, Vec3*);
-    Vec3 point{};
-    reinterpret_cast<Position>(Address(0x5eb3f0))(anchor, &point);
-    return point;
-}
-
-void PrepareAnchor(void* anchor)
-{
-    struct ShapeRef
-    {
-        void* object;
-        void* control;
-    };
-
-    struct alignas(16) Transform
-    {
-        float values[16];
-    };
-
-    using ResolveShape = void(__thiscall*)(const void*, ShapeRef*);
-    using ReleaseShape = void(__thiscall*)(ShapeRef*);
-    using ShapeTransform = void(__thiscall*)(void*, Transform*, bool);
-    using Invert = void(__thiscall*)(Transform*);
-    using TransformPoint = void(__cdecl*)(Vec3*, const Vec3*, const Transform*);
-
-    auto* shape = static_cast<BYTE*>(anchor) + 0x20;
-    ShapeRef strong{};
-    reinterpret_cast<ResolveShape>(Address(0x6d4a10))(shape, &strong);
-    if (strong.object)
-    {
-        // Aim targets carry an entity-local point. The wire renderer also reads a shape-local point.
-        BYTE entityAnchor[jc2::kEndpointSize];
-        std::memcpy(entityAnchor, anchor, sizeof(entityAnchor));
-        std::memset(entityAnchor + 0x20, 0, sizeof(ShapeRef));
-        const auto world = AnchorPosition(entityAnchor);
-        Transform transform{};
-        const auto* vtable = Field<const void*>(strong.object);
-        Field<ShapeTransform>(vtable, 0x38)(strong.object, &transform, true);
-        reinterpret_cast<Invert>(Address(0x4d00e0))(&transform);
-        auto* local = reinterpret_cast<Vec3*>(static_cast<BYTE*>(anchor) + 0x14);
-        reinterpret_cast<TransformPoint>(Address(0x4d8970))(local, &world, &transform);
-    }
-    reinterpret_cast<ReleaseShape>(Address(0x555bb0))(&strong);
-}
-
-void* TakeTarget(void* device)
-{
-    using ResolveTarget = void(__thiscall*)(void*);
-    auto& target = TargetSlot(device);
-    if (!target)
-        reinterpret_cast<ResolveTarget>(Address(0x76f1d0))(device);
-    auto* anchor = target;
-    target = nullptr;
-    if (anchor)
-        PrepareAnchor(anchor);
-    return anchor;
-}
-
-void* SampleTarget(void* device)
-{
-    auto& slot = TargetSlot(device);
-    auto* saved = slot;
-    slot = nullptr;
-    auto* anchor = TakeTarget(device);
-    slot = saved;
-    return anchor;
-}
-
-void DestroyTarget(void* target)
-{
-    if (!target)
-        return;
-    using Destroy = void(__thiscall*)(void*);
-    using Free = void(__cdecl*)(void*);
-    reinterpret_cast<Destroy>(Address(0x5fc140))(target);
-    reinterpret_cast<Free>(Address(0x440350))(target);
-}
-
-bool SeparateAnchors(void* first, void* second)
-{
-    if (!second)
-        return false;
-    const auto a = AnchorPosition(first);
-    const auto b = AnchorPosition(second);
-    const float x = a.x - b.x;
-    const float y = a.y - b.y;
-    const float z = a.z - b.z;
-    const float distance = x * x + y * y + z * z;
-    return std::isfinite(distance) && distance > Field<float>(Address(0xeba07c));
-}
-
-bool ConnectAnchors(void* device, void* first, void* second)
-{
-    using Allocate = void*(__cdecl*)(std::size_t);
-    using Construct = jc2::Wire*(__thiscall*)(void*, float);
-    using Append = void(__thiscall*)(jc2::Wire*, void*, float, bool);
-    using Delete = void(__thiscall*)(jc2::Wire*, unsigned);
-    using MakeNode = jc2::WireNode*(__thiscall*)(void*, jc2::WireNode*, jc2::WireNode*, jc2::Wire**);
-    using IncrementCount = void(__thiscall*)(void*, unsigned);
-
-    auto* list = static_cast<BYTE*>(device) + 0x11c;
-    auto* sentinel = Field<jc2::WireNode*>(list, 4);
-    if (!sentinel || !sentinel->previous || Field<unsigned>(list, 8) >= jc2::kMaxWireNodes)
-        return false;
-
-    auto* storage = reinterpret_cast<Allocate>(Address(0x444ae0))(0x50);
-    if (!storage)
-        return false;
-    auto* wire = reinterpret_cast<Construct>(Address(0x686690))(storage, Field<float>(device, 0xd8));
-    const auto append = reinterpret_cast<Append>(Address(0x83dc00));
-    const auto strength = Field<float>(device, 0xdc);
-    append(wire, first, strength, false);
-    append(wire, second, strength, true);
-    if (!wire->IsLivePair())
-    {
-        reinterpret_cast<Delete>(Address(0x56b250))(wire, 1);
-        return false;
-    }
-
-    auto* previous = sentinel->previous;
-    auto* node = reinterpret_cast<MakeNode>(Address(0x933960))(list, sentinel, previous, &wire);
-    if (!node)
-    {
-        reinterpret_cast<Delete>(Address(0x56b250))(wire, 1);
-        return false;
-    }
-    jc2::PausePair(ReadWireList(device), Address(kWireVtable));
-    reinterpret_cast<IncrementCount>(Address(0x4784e0))(list, 1);
-    sentinel->previous = node;
-    previous->next = node;
-    if (loggingEnabled && nextWireUpdate)
-        pendingWireTrace.store(wire);
-    return true;
-}
-
-void __fastcall UpdateWire(jc2::Wire* wire, void*, float dt, const void* bounds)
-{
-    auto* expected = wire;
-    const bool trace = pendingWireTrace.compare_exchange_strong(expected, nullptr);
-    reinterpret_cast<NativeWireUpdate>(nextWireUpdate)(wire, dt, bounds);
-    if (trace)
-    {
-        char message[160];
-        const auto begin = Field<std::uintptr_t>(wire, 0x34);
-        const auto end = Field<std::uintptr_t>(wire, 0x38);
-        const auto points = begin && end >= begin ? (end - begin) / sizeof(Vec3) : 0;
-        std::snprintf(message, sizeof(message), "First tether tick produced %u render points. Tether is %s.\r\n",
-                      static_cast<unsigned>(points), wire->IsLivePair() ? "live" : "expired");
-        Log(message);
-    }
-}
-
-Vec3* PlayerAim(const void* character)
-{
-    auto* aim = Field<BYTE*>(character, 0xa34);
-    return aim ? reinterpret_cast<Vec3*>(aim + 0x44) : nullptr;
-}
-
-Vec3* ControllerAim(const void* character)
-{
     const auto* manager = Field<const void*>(Address(kPlayerManager));
     const auto* entry = manager ? Field<const void*>(manager, 0x3570) : nullptr;
     if (!entry || Field<const void*>(entry, 0x48) != character)
-        return nullptr;
-    auto* aim = Field<BYTE*>(entry, 0x184);
-    return aim ? reinterpret_cast<Vec3*>(aim + 0x44) : nullptr;
+        return false;
+    const auto* input = Field<const void*>(entry, 0x188);
+    const auto* devices = Field<const void*>(Address(0x1196074));
+    if (!input || !devices)
+        return false;
+    const auto context = Field<unsigned>(devices, 0x164);
+    return context != 2 && context != 3 && InputPhase(Field<void*>(input, 4), kReleaseTetherAction) == 2;
 }
 
-bool IsLaunchMode(GrappleMode mode)
+bool HaveSecondAnchor(void* device)
 {
-    return mode == GrappleMode::AlignShot || mode == GrappleMode::LaunchShot ||
-           mode == GrappleMode::GroundShot || mode == GrappleMode::WallShot || mode == GrappleMode::Attached;
-}
-
-bool FireNativeShot(NativeActionUpdate native, const jc2::Player& player, Vec3 firstAim,
-                    void* action, const void* reference, void* input, float dt)
-{
-    const WireScope scope(player, player.character, ScopeKind::Aim);
-    auto& mode = *reinterpret_cast<GrappleMode*>(static_cast<BYTE*>(action) + 0x38);
-    if (mode == GrappleMode::Attached)
+    using ResolveTarget = void(__thiscall*)(void*);
+    reinterpret_cast<ResolveTarget>(Address(0x76f1d0))(device);
+    const auto* target = Field<const BYTE*>(device, 0x214);
+    const auto* wire = static_cast<const jc2::Wire*>(ActiveWire(device));
+    if (!target || !wire || !wire->endpointsBegin)
+        return false;
+    const auto* first = wire->endpointsBegin;
+    const float x = Field<float>(first, 8) - Field<float>(target, 8);
+    const float y = Field<float>(first, 12) - Field<float>(target, 12);
+    const float z = Field<float>(first, 16) - Field<float>(target, 16);
+    const bool distinct = Field<const void*>(first) != Field<const void*>(target) ||
+                          x * x + y * y + z * z > Field<float>(Address(0xeba07c));
+    if (!distinct)
     {
-        using Detach = void(__thiscall*)(void*);
-        reinterpret_cast<Detach>(Address(0x7504b0))(player.device);
-        mode = GrappleMode::GroundShot;
+        using ClearTarget = void(__thiscall*)(void*);
+        reinterpret_cast<ClearTarget>(Address(0x84cbb0))(device);
     }
+    return distinct;
+}
 
-    auto* aim = PlayerAim(player.character);
-    if (!aim || !std::isfinite(firstAim.x) || !std::isfinite(firstAim.y) || !std::isfinite(firstAim.z))
+bool __fastcall UpdateFire(void* action, void*, const void* reference, void* input, float dt)
+{
+    const auto native = reinterpret_cast<NativeUpdateFire>(nextFireUpdate);
+    if (grappleAction.load() != action)
         return native(action, reference, input, dt);
 
-    auto* controllerAim = ControllerAim(player.character);
-    const Vec3 liveControllerAim = controllerAim ? *controllerAim : Vec3{};
-    const Vec3 liveAim = *aim;
-    if (controllerAim)
-        *controllerAim = firstAim;
-    *aim = firstAim;
-    const bool finished = native(action, reference, input, dt);
-    if (mode == GrappleMode::GroundFlight || mode == GrappleMode::WallFlight || mode == GrappleMode::DirectFlight)
-        Log("The stock grapple action entered projectile flight.\r\n");
-    if (*aim == firstAim)
-        *aim = liveAim;
-    if (controllerAim && *controllerAim == firstAim)
-        *controllerAim = liveControllerAim;
-    return finished;
+    const auto player = LocalPlayer();
+    if (!player.device || player.character != grappleOwner.load() ||
+        player.character != CharacterFromInterface(Field<const void*>(reference)))
+        return native(action, reference, input, dt);
+
+    auto& mode = *reinterpret_cast<unsigned*>(static_cast<BYTE*>(action) + 0x38);
+    if (mode == GroundFlight || mode == WallFlight)
+        mode = HoldFirst;
+
+    const auto phase = InputPhase(input, Field<unsigned>(action, 0x24));
+    if (!Field<BYTE>(action, 0x33) && (phase == 2 || phase == 3))
+    {
+        const bool finished = native(action, reference, input, dt);
+        if (finished)
+        {
+            grappleAction.store(nullptr);
+            replayWire.store(deferredWire.exchange(nullptr));
+        }
+        return finished;
+    }
+
+    const bool cancelled = Field<BYTE>(action, 0x33) != 0;
+    if (!cancelled && (mode == HoldFirst || mode == AimSecond) && localImpactRunning.load())
+        return false;
+
+    const auto* wire = deferredWire.load();
+    if (!cancelled && mode == HoldFirst && !wire &&
+        GetTickCount() - grapplePressedAt.load() < 1200 && Field<float>(action, 0x3c) >= Field<float>(action, 0x34))
+        return false;
+
+    if (!cancelled && mode == AimSecond && HaveSecondAnchor(player.device))
+    {
+        Log("Grapple released with a second anchor. Running the stock dual-hook action.\r\n");
+        const bool finished = native(action, reference, input, dt);
+        if (!finished)
+            return false;
+        grappleAction.store(nullptr);
+        deferredWire.store(nullptr);
+        return true;
+    }
+
+    grappleAction.store(nullptr);
+    deferredWire.store(nullptr);
+    if (!cancelled && (mode == AimSecond || wire))
+    {
+        using Finish = void(__thiscall*)(void*, const void*, void*);
+        reinterpret_cast<Finish>(Address(0x5fbff0))(action, player.character, player.device);
+        replayWire.store(wire);
+        return true;
+    }
+    return native(action, reference, input, dt);
 }
 
 bool __fastcall CanFire(void* action, void*, const void* characterInterface)
@@ -639,139 +523,70 @@ bool __fastcall CanFire(void* action, void*, const void* characterInterface)
 void __fastcall Fire(void* action, void*, const void* characterReference)
 {
     const auto player = LocalPlayer();
-    const auto* owner = CharacterFromReference(characterReference);
+    const auto* owner = CharacterFromInterface(Field<const void*>(characterReference));
     const WireScope scope(player, owner, ScopeKind::Fire);
-    const auto native = reinterpret_cast<NativeFire>(nextFire);
-    if (!gestureReady.load() || !player.device || player.character != owner)
+    reinterpret_cast<NativeFire>(nextFire)(action, characterReference);
+    if (releaseLogicReady.load() && player.device && player.character == owner &&
+        Field<BYTE>(action, 0x31) && !Field<BYTE>(action, 0x33))
     {
-        native(action, characterReference);
-        return;
+        replayWire.store(nullptr);
+        deferredWire.store(nullptr);
+        grapplePressedAt.store(GetTickCount());
+        grappleOwner.store(owner);
+        grappleAction.store(action);
     }
-
-    if (!TryAcquireSRWLockExclusive(&gestureLock))
-    {
-        Log("Skipped a grapple press while the previous gesture was being processed.\r\n");
-        return;
-    }
-
-    DestroyTarget(gesture.firstAnchor);
-    gesture = {};
-    const bool busy = TargetSlot(player.device) != nullptr;
-    native(action, characterReference);
-    const auto* aim = PlayerAim(player.character);
-    if (aim && Field<BYTE>(action, 0x31) && !Field<BYTE>(action, 0x33))
-    {
-        auto* anchor = busy ? SampleTarget(player.device) : TakeTarget(player.device);
-        gesture = {player.character, player.device, action, anchor, *aim, false};
-        Log(gesture.firstAnchor ? "Grapple held. Captured the first anchor without firing.\r\n"
-                                : "Grapple held with no valid first anchor.\r\n");
-    }
-    ReleaseSRWLockExclusive(&gestureLock);
-}
-
-bool __fastcall UpdateFire(void* action, void*, const void* characterReference, void* input, float dt)
-{
-    const auto native = reinterpret_cast<NativeActionUpdate>(nextFireUpdate);
-    const auto player = LocalPlayer();
-    if (!player.device || player.character != CharacterFromReference(characterReference))
-        return native(action, characterReference, input, dt);
-
-    LogOnce(LocalFireUpdate, "The native grapple action update is dispatching local input.\r\n");
-    if (!TryAcquireSRWLockExclusive(&gestureLock))
-        return false;
-
-    if (gesture.action != action || gesture.character != player.character || gesture.device != player.device)
-    {
-        ReleaseSRWLockExclusive(&gestureLock);
-        return native(action, characterReference, input, dt);
-    }
-
-    if (Field<BYTE>(action, 0x33))
-    {
-        DestroyTarget(gesture.firstAnchor);
-        gesture = {};
-        ReleaseSRWLockExclusive(&gestureLock);
-        return native(action, characterReference, input, dt);
-    }
-
-    if (gesture.firing)
-    {
-        const auto aim = gesture.firstAim;
-        const bool launching = IsLaunchMode(Field<GrappleMode>(action, 0x38));
-        if (!launching)
-            gesture = {};
-        ReleaseSRWLockExclusive(&gestureLock);
-        return launching ? FireNativeShot(native, player, aim, action, characterReference, input, dt)
-                         : native(action, characterReference, input, dt);
-    }
-
-    const unsigned phase = InputPhase(input, Field<unsigned>(action, 0x24));
-    if (!input || phase == 2 || phase == 3 || releasedGrapple.first)
-    {
-        ReleaseSRWLockExclusive(&gestureLock);
-        return false;
-    }
-
-    auto* first = gesture.firstAnchor;
-    auto* second = first ? SampleTarget(player.device) : nullptr;
-    if (!first || !SeparateAnchors(first, second))
-    {
-        Log(!first ? "No first tether anchor. Firing the native grapple on release.\r\n"
-                   : second ? "Both tether samples matched. Firing the native grapple on release.\r\n"
-                            : "No second tether anchor. Firing the native grapple on release.\r\n");
-        const auto aim = gesture.firstAim;
-        gesture.firstAnchor = nullptr;
-        gesture.firing = true;
-        DestroyTarget(second);
-        DestroyTarget(first);
-        ReleaseSRWLockExclusive(&gestureLock);
-        return FireNativeShot(native, player, aim, action, characterReference, input, dt);
-    }
-    releasedGrapple = {player.character, player.device, first, second};
-    gesture = {};
-    ReleaseSRWLockExclusive(&gestureLock);
-
-    using Finish = void(__thiscall*)(void*, const void*, void*);
-    reinterpret_cast<Finish>(Address(0x5fbff0))(action, player.character, player.device);
-    return true;
-}
-
-void CommitGrapple(const jc2::Player& player)
-{
-    if (scoped || !TryAcquireSRWLockExclusive(&wireLock))
-        return;
-    if (!TryAcquireSRWLockExclusive(&gestureLock))
-    {
-        ReleaseSRWLockExclusive(&wireLock);
-        return;
-    }
-    const auto released = releasedGrapple;
-    releasedGrapple = {};
-    if (gesture.action && (gesture.device != player.device || gesture.character != player.character))
-    {
-        DestroyTarget(gesture.firstAnchor);
-        gesture = {};
-    }
-    ReleaseSRWLockExclusive(&gestureLock);
-
-    scoped = true;
-    if (released.first && released.device == player.device && released.character == player.character)
-    {
-        if (ConnectAnchors(player.device, released.first, released.second))
-            Log("Grapple released. Created a wire with two endpoints.\r\n");
-        else
-            Log("The game could not create a tether. Kept the existing lines.\r\n");
-    }
-    DestroyTarget(released.second);
-    DestroyTarget(released.first);
-    scoped = false;
-    ReleaseSRWLockExclusive(&wireLock);
 }
 
 void __fastcall Impact(void* hook, void*, void* hit, void* object, void* contact)
 {
-    const WireScope scope(LocalPlayer(), Field<const void*>(hook, 0xe4), ScopeKind::Impact);
+    const auto player = LocalPlayer();
+    const auto* owner = Field<const void*>(hook, 0xe4);
+    const WireScope scope(player, owner, ScopeKind::Impact);
+    auto* previousDevice = grappleImpactDevice;
+    const auto* previousWire = landedWire;
+    auto* firstAction = grappleAction.load();
+    landedWire = nullptr;
+    grappleImpactDevice = firstAction && player.character == owner && owner == grappleOwner.load() && !deferredWire.load()
+        ? player.device : nullptr;
+    if (grappleImpactDevice)
+        localImpactRunning.store(true);
     reinterpret_cast<NativeImpact>(nextImpact)(hook, hit, object, contact);
+    if (grappleImpactDevice)
+    {
+        if (landedWire && grappleAction.load() == firstAction)
+        {
+            using ClearTarget = void(__thiscall*)(void*);
+            reinterpret_cast<ClearTarget>(Address(0x84cbb0))(grappleImpactDevice);
+            deferredWire.store(landedWire);
+            Log("The first hook landed. Waiting for Grapple release before reeling.\r\n");
+        }
+        localImpactRunning.store(false);
+    }
+    landedWire = previousWire;
+    grappleImpactDevice = previousDevice;
+}
+
+void AttachReleaseTiming(const void* owner)
+{
+    if (InterlockedCompareExchange(&timingInstall, 0, 0) != 0)
+        return;
+    const Callback callbacks[]{
+        {"Fire update", 0xec3af0, 0x61d6b0, reinterpret_cast<void*>(&UpdateFire), &nextFireUpdate},
+        EventCallback(owner, 0x49c, reinterpret_cast<void*>(&HookEvent), &nextHookEvent),
+        EventCallback(owner, 0x48c, reinterpret_cast<void*>(&MovementEvent), &nextMovementEvent),
+    };
+    if (!callbacks[1].slot || !callbacks[2].slot)
+    {
+        LogOnce(WaitingForLayers, "Waiting for the native hook-hit animation layers.\r\n");
+        return;
+    }
+    if (InterlockedCompareExchange(&timingInstall, 1, 0) != 0)
+        return;
+    const auto count = callbacks[1].slot == callbacks[2].slot ? 2u : 3u;
+    const bool installed = InstallCallbacks(callbacks, count);
+    releaseLogicReady.store(installed);
+    Log(installed ? "Stock grapple release handling attached.\r\n"
+                  : "Stock release callbacks are unavailable. Keeping the original input timing.\r\n");
 }
 
 void __fastcall UpdateAim(void* controller, void*)
@@ -789,21 +604,6 @@ void __fastcall UpdateAim(void* controller, void*)
             {"Impact", 0xeba87c, kImpact, reinterpret_cast<void*>(&Impact), &nextImpact},
         };
         const bool ready = InstallCallbacks(callbacks, ARRAYSIZE(callbacks));
-        if (ready)
-        {
-            const Callback fireUpdate{
-                "Fire update", 0xec3af0, 0x61d6b0, reinterpret_cast<void*>(&UpdateFire), &nextFireUpdate};
-            const bool installed = InstallCallbacks(&fireUpdate, 1);
-            gestureReady.store(installed);
-            Log(installed ? "Grapple release dispatcher attached.\r\n"
-                          : "The grapple release dispatcher slot is unavailable.\r\n");
-            if (installed && loggingEnabled)
-            {
-                const Callback wireUpdate{
-                    "Wire update", 0xeba9d4, 0x6a72e0, reinterpret_cast<void*>(&UpdateWire), &nextWireUpdate};
-                InstallCallbacks(&wireUpdate, 1);
-            }
-        }
         InterlockedExchange(&gameplayInstall, ready ? 2 : -1);
         Log(ready ? "Gameplay callbacks attached on the player controller thread.\r\n"
                   : "Gameplay callback slots are unavailable. Using native grapple behavior.\r\n");
@@ -816,30 +616,20 @@ void __fastcall UpdateAim(void* controller, void*)
     }
     if (player.device && owner == player.character)
     {
+        AttachReleaseTiming(owner);
+        ReplayHookHit(player);
         if (ReleaseTetherPressed(owner))
             pendingRelease.store(player.device);
         if (pendingRelease.load() && !scoped && TryAcquireSRWLockExclusive(&wireLock))
         {
-            if (pendingRelease.exchange(nullptr) == player.device)
-            {
-                // Expiring a completed pair leaves the separate Rico wire alone.
-                const auto released = jc2::PausePair(ReadWireList(player.device), Address(kWireVtable));
-                Log(released.wire ? "Released the completed tether with the keybind.\r\n"
-                                  : "Release Tether pressed with no live tether.\r\n");
-            }
+            if (pendingRelease.exchange(nullptr) == player.device &&
+                jc2::PausePair(ReadWireList(player.device), Address(kWireVtable)).wire)
+                Log("Released the completed tether.\r\n");
             ReleaseSRWLockExclusive(&wireLock);
         }
     }
-    {
-        const WireScope scope(player, owner, ScopeKind::Aim);
-        nativeAim(controller);
-    }
-    if (player.device && owner == player.character)
-    {
-        const auto current = LocalPlayer();
-        if (current.character == owner && current.device == player.device)
-            CommitGrapple(current);
-    }
+    const WireScope scope(player, owner, ScopeKind::Aim);
+    nativeAim(controller);
 }
 
 
@@ -892,7 +682,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log("Independent Tether 0.1.9 preview: waiting for a live player controller.\r\n");
+    Log("Independent Tether 0.1.10 preview: waiting for a live player controller.\r\n");
     const HANDLE worker = CreateThread(nullptr, 0, WaitForPlayer, nullptr, 0, nullptr);
     if (worker)
         CloseHandle(worker);

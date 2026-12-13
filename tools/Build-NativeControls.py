@@ -3,13 +3,17 @@
 import argparse
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 import hashlib
 import os
 from pathlib import Path
 import struct
+import zlib
 
 
 FRONTEND_BUNDLE_HASH = 0x3128A725
+FRONTEND_LOOSE_HASH = 0x615A19FA
+FRONTEND_COMPRESSED_HASH = 0x16B032E9
 FRONTEND_BUNDLE_SHA256 = "27ed9542be9c6365f9872b693a6b1bac148ae379cdb02899a24d71d71c86ae1f"
 FRONTEND_SHA256 = "475e57d0bce9477c5057b5891856515a438e4a3ed6617a51fb0b531dba3bc7b0"
 FRONTEND_SCRIPT = 0x4B135
@@ -26,8 +30,38 @@ BX_MASK = 0x3FFFF
 JUMP_BIAS = BX_MASK // 2
 RK_CONSTANT = 250
 BACKUP_NAME = "JC2IndependentTether.frontend.bak"
+PROBE_BACKUP_NAME = "JC2IndependentTether.controls-probe.bak"
+LIVE_BACKUP_NAME = "JC2IndependentTether.pc4-frontend.bak"
+LIVE_PROBE_BACKUP_NAME = "JC2IndependentTether.pc4-probe.bak"
 BACKUP_FORMAT = struct.Struct("<8sIIII32s")
 BACKUP_TAG = b"JC2ITAB1"
+
+
+@dataclass(frozen=True)
+class FrontendVersion:
+    asset_sha256: str
+    script: int
+    row_start: int
+    row_register: int
+    label_value: int
+    label_argument: int
+    label_writes: tuple
+    multiply_positions: tuple
+
+    @property
+    def value_register(self):
+        return self.row_register + 1
+
+
+LEGACY_FRONTEND = FrontendVersion(FRONTEND_SHA256, FRONTEND_SCRIPT, ROW_START, 23, 3752, 25,
+                                  (3760, 3767, 3774, 3781, 3788, 3794, 3801), (134, 155))
+UPDATED_FRONTEND = FrontendVersion("63c3e3eb93253fff7d0278afba908ad6258ad383935fba411ca326390cba329a",
+                                   0x64CB9, 3460, 35, 3341, 37,
+                                   (3349, 3356, 3363, 3370, 3377, 3383, 3390), (131, 152))
+COMPRESSED_FRONTENDS = {
+    "pc0": ("25f75ef3823e45080ec4d45e56ee1c65a8985f94c41fdabc61c56339af9dd8a9", LEGACY_FRONTEND),
+    "pc4": ("742d5f9e9fa1c42d52961098ee424bb18156bb913eb54abf770e91261aed5666", UPDATED_FRONTEND),
+}
 
 
 class InvalidAsset(ValueError):
@@ -47,30 +81,19 @@ def pack_int(value):
     return struct.pack("<I", value)
 
 
-def bundle_entry(tab):
-    check(u32(tab, 0) == 2048, "invalid pc1.tab archive alignment")
+def bundle_entry(tab, asset_hash=FRONTEND_BUNDLE_HASH):
+    check(u32(tab, 0) == 2048, "invalid archive table alignment")
     entries = list(struct.iter_unpack("<III", tab[4:]))
     matches = [(4 + index * 12, offset, size) for index, (asset, offset, size) in enumerate(entries)
-               if asset == FRONTEND_BUNDLE_HASH]
-    check(len(matches) == 1, "pc1.tab does not contain exactly one frontend.bl")
+               if asset == asset_hash]
+    check(len(matches) == 1, f"archive table does not contain exactly one asset {asset_hash:#x}")
     table_offset, offset, size = matches[0]
     check(all(address + length <= offset or address >= offset + size
-              for asset, address, length in entries if asset != FRONTEND_BUNDLE_HASH),
-          "pc1.tab has an overlapping frontend.bl entry")
+              for asset, address, length in entries if asset != asset_hash),
+          f"archive table contains an overlapping entry for asset {asset_hash:#x}")
     next_offset = min((address for _, address, _ in entries if address > offset), default=None)
-    check(next_offset is not None, "could not establish frontend.bl allocation in pc1.arc")
+    check(next_offset is not None, f"could not establish allocation for archive asset {asset_hash:#x}")
     return table_offset + 8, offset, size, next_offset - offset
-
-
-def read_frontend_bundle(game):
-    archive = game / "archives_win32"
-    _, offset, size, _ = bundle_entry((archive / "pc1.tab").read_bytes())
-    with (archive / "pc1.arc").open("rb") as source:
-        source.seek(offset)
-        data = source.read(size)
-    check(hashlib.sha256(data).hexdigest() == FRONTEND_BUNDLE_SHA256,
-          "frontend.bl does not match the supported Steam asset")
-    return data
 
 
 def find_frontend_member(bundle):
@@ -90,7 +113,7 @@ def find_frontend_member(bundle):
         name = bundle[cursor + 4:entry_end - 8]
         offset, length = struct.unpack_from("<II", bundle, entry_end - 8)
         check(previous_end <= offset and offset + length <= len(bundle), "invalid frontend.bl member range")
-        if name == b"FrontEnd.agui":
+        if name.lower() == b"frontend.agui":
             check(member is None, "frontend.bl contains duplicate FrontEnd.agui members")
             member = offset, length, entry_end - 4
         previous_end = offset + length
@@ -100,7 +123,7 @@ def find_frontend_member(bundle):
     return member
 
 
-def find_script_block(data):
+def find_script_block(data, version=LEGACY_FRONTEND):
     check(data[8:16] == b"AnarkBGF", "invalid Anark asset signature")
     end = 0x20 + u32(data, 0x20)
     offset = 0x28
@@ -108,14 +131,14 @@ def find_script_block(data):
     for _ in range(u32(data, 0x24)):
         size = u32(data, offset)
         check(24 <= size <= end - offset, "invalid Anark block size")
-        if offset <= FRONTEND_SCRIPT < offset + size:
+        if offset <= version.script < offset + size:
             script_block = offset
         offset += size
     check(offset == end and script_block is not None, "invalid Anark block table")
-    size = u32(data, FRONTEND_SCRIPT - 4)
-    check(FRONTEND_SCRIPT + size <= script_block + u32(data, script_block),
+    size = u32(data, version.script - 4)
+    check(version.script + size <= script_block + u32(data, script_block),
           "invalid Anark Lua attribute size")
-    check(data[FRONTEND_SCRIPT:FRONTEND_SCRIPT + len(LUA_HEADER)] == LUA_HEADER,
+    check(data[version.script:version.script + len(LUA_HEADER)] == LUA_HEADER,
           "unexpected Lua 5.0 chunk format")
     return script_block, size
 
@@ -198,17 +221,19 @@ def abc(opcode, register, operand_b, operand_c):
     return abx(opcode, register, operand_b << 9 | operand_c)
 
 
-def row_instructions(constants):
+def row_instructions(constants, version):
     window = constants.index(20.0) + RK_CONSTANT
     row = constants.index(float(ROW_INDEX)) + RK_CONSTANT
     code = []
+    target = version.row_register
+    value_reg = version.value_register
     for table, value in ((b"line_org_txt", ROW_LABEL), (b"keymap_action", ROW_ACTION)):
         code.extend((
-            abx(LOADK, 23, constants.index(table)),
-            abc(GETTABLE, 23, 1, 23),
-            abc(GETTABLE, 23, 23, window),
-            abx(LOADK, 24, constants.index(value)),
-            abc(SETTABLE, 23, row, 24),
+            abx(LOADK, target, constants.index(table)),
+            abc(GETTABLE, target, 1, target),
+            abc(GETTABLE, target, target, window),
+            abx(LOADK, value_reg, constants.index(value)),
+            abc(SETTABLE, target, row, value_reg),
         ))
     return code
 
@@ -228,24 +253,26 @@ def insert_instructions(code, position, instructions, prefix_target=False):
     return adjusted[:position] + instructions + adjusted[position:]
 
 
-def remap_rows(setup):
+def remap_rows(setup, version):
     code = list(setup.code)
-    label_writes = (3760, 3767, 3774, 3781, 3788, 3794, 3801)
-    action_writes = range(3840, 3871, 5)
-    for row, positions in enumerate(zip(label_writes, action_writes), ROW_INDEX):
+    target = version.row_register
+    value_reg = version.value_register
+    action_writes = range(version.row_start - 31, version.row_start, 5)
+    for row, positions in enumerate(zip(version.label_writes, action_writes), ROW_INDEX):
         old_index = setup.constants.index(float(row)) + RK_CONSTANT
         new_index = setup.constants.index(float(row + 1)) + RK_CONSTANT
         for pc in positions:
-            check(code[pc] == abc(SETTABLE, 23, old_index, 24), "unexpected General Controls row assignment")
-            code[pc] = abc(SETTABLE, 23, new_index, 24)
+            check(code[pc] == abc(SETTABLE, target, old_index, value_reg), "unexpected General Controls row assignment")
+            code[pc] = abc(SETTABLE, target, new_index, value_reg)
     return code
 
 
-def spacing_instructions(render):
+def spacing_instructions(render, version):
     normal = render.constants.index(41.400001525878906)
     window = render.constants.index(20.0) + RK_CONSTANT
     code = list(render.code)
-    for pc, dest, value, scratch in ((155, 18, 15, 19), (134, 21, 21, 22)):
+    first, second = version.multiply_positions
+    for pc, dest, value, scratch in ((second, 18, 15, 19), (first, 21, 21, 22)):
         check(code[pc] == abc(MUL, dest, value, normal + RK_CONSTANT), "unexpected row spacing calculation")
         code[pc] = abc(MUL, dest, value, scratch)
         instructions = [
@@ -268,76 +295,143 @@ def replace_prototype(data, proto, constants, code, stack):
     return updated
 
 
-def patch_frontend(data):
-    block, script_size = find_script_block(data)
-    root = LuaChunk(data, FRONTEND_SCRIPT).prototype()
-    check(root.end == FRONTEND_SCRIPT + script_size, "Lua chunk length does not match the asset")
+def patch_frontend(data, version=LEGACY_FRONTEND):
+    block, script_size = find_script_block(data, version)
+    root = LuaChunk(data, version.script).prototype()
+    check(root.end == version.script + script_size, "Lua chunk length does not match the asset")
     setup = root.children[1]
-    check(setup.code[ROW_START - 2] == abx(LOADK, 24, setup.constants.index(b"GUI_PDA")) and
-          setup.code[ROW_START + 2] == abx(LOADK, 24, setup.constants.index(b"line_org_txt")),
+    position = version.row_start
+    value_reg = version.value_register
+    check(setup.code[position - 2] == abx(LOADK, value_reg, setup.constants.index(b"GUI_PDA")) and
+          setup.code[position + 2] == abx(LOADK, value_reg, setup.constants.index(b"line_org_txt")),
           "unexpected General Controls bytecode")
 
     constants = setup.constants + [ROW_LABEL, ROW_ACTION]
-    code = insert_instructions(remap_rows(setup), ROW_START, row_instructions(constants))
+    code = insert_instructions(remap_rows(setup, version), position, row_instructions(constants, version))
     setup_patch = replace_prototype(data, setup, (lua_string(ROW_LABEL), lua_string(ROW_ACTION)),
                                     code, data[setup.stack_offset])
     render = root.children[16]
     render_patch = replace_prototype(data, render, (struct.pack("<Bf", 3, ROW_SPACING),),
-                                     spacing_instructions(render), data[render.stack_offset])
+                                     spacing_instructions(render, version), data[render.stack_offset])
 
     result = bytearray(data[:setup.stack_offset] + setup_patch + data[setup.end:render.stack_offset] +
                        render_patch + data[render.end:])
     increase = len(result) - len(data)
-    for offset in (0x20, block, FRONTEND_SCRIPT - 4):
+    for offset in (0x20, block, version.script - 4):
         struct.pack_into("<I", result, offset, u32(data, offset) + increase)
-    verify_frontend(result, setup, render)
+    verify_frontend(result, version, setup, render)
     return bytes(result)
 
 
-def verify_frontend(data, stock_setup=None, stock_render=None):
-    _, script_size = find_script_block(data)
-    root = LuaChunk(data, FRONTEND_SCRIPT).prototype()
+def patch_label_probe(data, marker, version=LEGACY_FRONTEND):
+    block, script_size = find_script_block(data, version)
+    stock = LuaChunk(data, version.script).prototype()
+    check(stock.end == version.script + script_size, "Lua chunk length does not match the asset")
+    setup = stock.children[1]
+    pc = version.label_value
+    register = version.value_register
+    check(setup.code[pc] == abc(GETTABLE, register, register, version.label_argument) and
+          setup.code[pc + 1] == abc(SETTABLE, version.row_register, setup.constants.index(5.0) + RK_CONSTANT, register),
+          "unexpected Grappling Hook label assignment")
+    code = list(setup.code)
+    code[pc] = abx(LOADK, register, len(setup.constants))
+    replacement = replace_prototype(data, setup, (lua_string(marker),), code, data[setup.stack_offset])
+    result = bytearray(data[:setup.stack_offset] + replacement + data[setup.end:])
+    increase = len(result) - len(data)
+    for offset in (0x20, block, version.script - 4):
+        struct.pack_into("<I", result, offset, u32(data, offset) + increase)
+
+    _, new_size = find_script_block(result, version)
+    root = LuaChunk(result, version.script).prototype()
+    update = root.children[1]
+    check(root.end == version.script + new_size and update.constants == setup.constants + [marker] and
+          update.code == code and root.children[16].code == stock.children[16].code,
+          "label probe did not preserve the stock menu")
+    return bytes(result)
+
+
+def verify_frontend(data, version=LEGACY_FRONTEND, stock_setup=None, stock_render=None):
+    _, script_size = find_script_block(data, version)
+    root = LuaChunk(data, version.script).prototype()
     setup = root.children[1]
-    row = row_instructions(setup.constants)
-    check(root.end == FRONTEND_SCRIPT + script_size, "patched Lua chunk length does not match")
-    check(setup.code[ROW_START:ROW_START + len(row)] == row, "native release row was not inserted")
-    check(setup.code[3834] == abx(LOADK, 24, setup.constants.index(b"FIRE_GRAPPLE")),
+    row = row_instructions(setup.constants, version)
+    pos = version.row_start
+    check(root.end == version.script + script_size, "patched Lua chunk length does not match")
+    check(setup.code[pos:pos + len(row)] == row, "native release row was not inserted")
+    check(setup.code[pos - 37] == abx(LOADK, version.value_register, setup.constants.index(b"FIRE_GRAPPLE")),
           "native Grappling Hook row changed")
     pda_index = setup.constants.index(13.0) + RK_CONSTANT
-    check(setup.code[3870] == abc(SETTABLE, 23, pda_index, 24), "native PDA row was not retained")
+    check(setup.code[pos - 1] == abc(SETTABLE, version.row_register, pda_index, version.value_register),
+          "native PDA row was not retained")
     render = root.children[16]
+    first, second = version.multiply_positions
     check(abs(render.constants[-1] - ROW_SPACING) < 0.001 and
-          render.code[138] == abc(MUL, 21, 21, 22) and render.code[163] == abc(MUL, 18, 15, 19),
+          render.code[first + 4] == abc(MUL, 21, 21, 22) and render.code[second + 8] == abc(MUL, 18, 15, 19),
           "General Controls row spacing was not set")
     if stock_setup:
         check(setup.constants == stock_setup.constants + [ROW_LABEL, ROW_ACTION],
               "existing General Controls constants changed")
-        check(setup.code == insert_instructions(remap_rows(stock_setup), ROW_START, row),
+        check(setup.code == insert_instructions(remap_rows(stock_setup, version), pos, row),
               "unexpected General Controls bytecode change")
     if stock_render:
-        check(render.constants[:-1] == stock_render.constants and render.code == spacing_instructions(stock_render),
+        check(render.constants[:-1] == stock_render.constants and render.code == spacing_instructions(stock_render, version),
               "unexpected frontend renderer bytecode change")
 
 
-def patch_bundle(bundle):
+def replace_bundle_member(bundle, patch, version=LEGACY_FRONTEND):
     offset, size, size_field = find_frontend_member(bundle)
     frontend = bundle[offset:offset + size]
-    check(hashlib.sha256(frontend).hexdigest() == FRONTEND_SHA256,
+    check(hashlib.sha256(frontend).hexdigest() == version.asset_sha256,
           "FrontEnd.agui does not match the supported Steam asset")
-    patched = patch_frontend(frontend)
-    result = bundle[:size_field] + pack_int(len(patched)) + bundle[size_field + 4:offset] + patched
-    verify_bundle(result, bundle)
-    return result
+    patched = patch(frontend)
+    return bundle[:size_field] + pack_int(len(patched)) + bundle[size_field + 4:offset] + patched
 
 
-def verify_bundle(bundle, stock):
+def patch_bundle(bundle, version=LEGACY_FRONTEND):
+    patched = replace_bundle_member(bundle, lambda frontend: patch_frontend(frontend, version), version)
+    verify_bundle(patched, bundle, version)
+    return patched
+
+
+def verify_bundle(bundle, stock, version=LEGACY_FRONTEND):
     offset, size, size_field = find_frontend_member(bundle)
     stock_offset, _, stock_size_field = find_frontend_member(stock)
     check(offset == stock_offset and size_field == stock_size_field and
           bundle[:size_field] == stock[:size_field] and
           bundle[size_field + 4:offset] == stock[size_field + 4:offset],
           "unrelated frontend.bl members or directory entries changed")
-    verify_frontend(bundle[offset:offset + size])
+    verify_frontend(bundle[offset:offset + size], version)
+
+
+def patch_live_frontend(packed, archive_name="pc4", probe=False):
+    expected_hash, version = COMPRESSED_FRONTENDS[archive_name]
+    check(hashlib.sha256(packed).hexdigest() == expected_hash,
+          f"frontend.blz in {archive_name}.arc does not match the supported Steam asset")
+    original = zlib.decompress(packed)
+    if probe:
+        marker = f"[{archive_name.upper()} BLZ] Grappling Hook".encode("ascii")
+        bundle = replace_bundle_member(original, lambda asset: patch_label_probe(asset, marker, version), version)
+    else:
+        bundle = patch_bundle(original, version)
+    result = zlib.compress(bundle, 6)
+    check(zlib.decompress(result) == bundle, "compressed frontend failed roundtrip verification")
+    return result
+
+
+def stage_live_frontend(game, stage, probe):
+    archive = game / "archives_win32"
+    _, offset, size, _ = bundle_entry((archive / "pc4.tab").read_bytes(), FRONTEND_COMPRESSED_HASH)
+    with (archive / "pc4.arc").open("rb") as source:
+        patched = patch_live_frontend(read_range(source, offset, size), probe=probe)
+    dest = stage / "dropzone" / "gui" / "frontend.blz"
+    if dest.exists():
+        check(dest.read_bytes() == patched, f"refusing to replace a different {dest}")
+    else:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with dest.open("xb") as out:
+            out.write(patched)
+    check(dest.read_bytes() == patched, f"staged frontend.blz differs from the verified patch at {dest}")
+    print(f"Verified native Controls {'label probe' if probe else 'Release Tether row'} in {dest}")
 
 
 @contextmanager
@@ -388,19 +482,22 @@ def replace_archive_ranges(tab, arc, tab_offset, arc_offset, previous_size, prev
             write_range(arc, arc_offset, previous)
             write_range(tab, tab_offset, pack_int(previous_size))
         except (OSError, InvalidAsset) as error:
-            raise InvalidAsset(f"Archive write and rollback failed. Keep {BACKUP_NAME}. {error}") from error
+            raise InvalidAsset(f"Archive write and rollback failed. Keep the frontend backup. {error}") from error
         raise
 
 
-def install_archive(tab, arc, backup_path):
-    tab_offset, arc_offset, size, capacity = bundle_entry(tab.read())
+def install_archive(tab, arc, backup_path, asset_hash=FRONTEND_BUNDLE_HASH,
+                    stock_hash=FRONTEND_BUNDLE_SHA256, build=patch_bundle):
+    tab_offset, arc_offset, size, capacity = bundle_entry(tab.read(), asset_hash)
     stock = read_range(arc, arc_offset, size)
-    check(hashlib.sha256(stock).hexdigest() == FRONTEND_BUNDLE_SHA256,
-          "frontend.bl is already modified. Restore the original archive before installing.")
-    patched = patch_bundle(stock)
-    check(len(patched) <= capacity, "patched frontend.bl would overlap the next archive asset")
-    original = read_range(arc, arc_offset, len(patched))
-    replacement_hash = hashlib.sha256(patched).digest()
+    check(hashlib.sha256(stock).hexdigest() == stock_hash,
+          "frontend is already modified. Restore the original archive before installing.")
+    patched = build(stock)
+    extent = max(size, len(patched))
+    check(extent <= capacity, "patched frontend would overlap the next archive asset")
+    original = read_range(arc, arc_offset, extent)
+    replacement = patched + original[len(patched):]
+    replacement_hash = hashlib.sha256(replacement).digest()
     backup = BACKUP_FORMAT.pack(BACKUP_TAG, tab_offset, arc_offset, size, len(patched), replacement_hash) + original
     if backup_path.exists():
         check(backup_path.read_bytes() == backup, f"refusing to replace a different backup at {backup_path}")
@@ -410,36 +507,108 @@ def install_archive(tab, arc, backup_path):
             out.flush()
             os.fsync(out.fileno())
     check(backup_path.read_bytes() == backup, "archive backup verification failed")
-    replace_archive_ranges(tab, arc, tab_offset, arc_offset, size, original, len(patched), patched)
-    print(f"Installed native Release Tether row. Original archive bytes saved to {backup_path}")
+    replace_archive_ranges(tab, arc, tab_offset, arc_offset, size, original, len(patched), replacement)
+    print(f"Installed native Controls patch. Original archive bytes saved to {backup_path}")
 
 
-def restore_archive(tab, arc, backup_path):
+def restore_archive(tab, arc, backup_path, asset_hash=FRONTEND_BUNDLE_HASH,
+                    stock_hash=FRONTEND_BUNDLE_SHA256, build=patch_bundle):
     backup = backup_path.read_bytes()
     tag, tab_offset, arc_offset, stock_size, patch_size, patch_hash = BACKUP_FORMAT.unpack_from(backup)
     original = backup[BACKUP_FORMAT.size:]
-    check(tag == BACKUP_TAG and len(original) == patch_size and 0 < stock_size < patch_size and
-          hashlib.sha256(original[:stock_size]).hexdigest() == FRONTEND_BUNDLE_SHA256,
+    extent = max(stock_size, patch_size)
+    check(tag == BACKUP_TAG and len(original) == extent and min(stock_size, patch_size) > 0 and
+          hashlib.sha256(original[:stock_size]).hexdigest() == stock_hash,
           "invalid Independent Tether archive backup")
-    patched = patch_bundle(original[:stock_size])
-    check(len(patched) == patch_size and hashlib.sha256(patched).digest() == patch_hash,
-          "the archive backup belongs to a different patch")
-    current_tab, current_arc, current_size, capacity = bundle_entry(tab.read())
-    check((current_tab, current_arc) == (tab_offset, arc_offset) and patch_size <= capacity and
-          current_size in (stock_size, patch_size), "pc1.tab differs from the archive backup")
-    current = read_range(arc, arc_offset, patch_size)
-    check(all(actual in (stock, changed) for actual, stock, changed in zip(current, original, patched)),
-          "pc1.arc differs from the archive backup and installed patch")
+    current_tab, current_arc, current_size, capacity = bundle_entry(tab.read(), asset_hash)
+    check((current_tab, current_arc) == (tab_offset, arc_offset) and extent <= capacity and
+          current_size in (stock_size, patch_size), "archive table differs from the backup")
+    current = read_range(arc, arc_offset, extent)
+    if current != original and hashlib.sha256(current).digest() != patch_hash:
+        patched = build(original[:stock_size])
+        replacement = patched + original[len(patched):]
+        check(len(patched) == patch_size and hashlib.sha256(replacement).digest() == patch_hash and
+              all(actual in (stock, changed) for actual, stock, changed in zip(current, original, replacement)),
+              "archive data differs from the backup and installed patch")
     if current != original or current_size != stock_size:
         replace_archive_ranges(tab, arc, tab_offset, arc_offset, current_size, current, stock_size, original)
     print(f"Verified the restored stock frontend archive. Backup kept at {backup_path}")
 
 
-def edit_stock_archive(game, restore):
+def apply_probe_edits(tab, arc, edits):
+    applied = []
+    try:
+        for entry, previous_size, previous_data, new_size, new_data in edits:
+            replace_archive_ranges(tab, arc, *entry, previous_size, previous_data, new_size, new_data)
+            applied.append((entry, previous_size, previous_data, new_size, new_data))
+    except (OSError, InvalidAsset):
+        for entry, previous_size, previous_data, new_size, new_data in reversed(applied):
+            replace_archive_ranges(tab, arc, *entry, new_size, new_data, previous_size, previous_data)
+        raise
+
+
+def make_probe(arc, tab_data, asset_hash, expected_hash, marker):
+    tab_offset, arc_offset, size, capacity = bundle_entry(tab_data, asset_hash)
+    stock = read_range(arc, arc_offset, size)
+    check(hashlib.sha256(stock).hexdigest() == expected_hash, f"asset {asset_hash:#x} does not match stock")
+    if asset_hash == FRONTEND_BUNDLE_HASH:
+        replacement = replace_bundle_member(stock, lambda frontend: patch_label_probe(frontend, marker))
+    else:
+        replacement = patch_label_probe(stock, marker)
+    check(len(replacement) <= capacity, f"probe for asset {asset_hash:#x} would overlap the next asset")
+    original = read_range(arc, arc_offset, len(replacement))
+    record = BACKUP_FORMAT.pack(BACKUP_TAG, tab_offset, arc_offset, size, len(replacement),
+                                hashlib.sha256(replacement).digest()) + original
+    return record, ((tab_offset, arc_offset), size, original, len(replacement), replacement)
+
+
+def install_probe(tab, arc, backup_path):
+    tab_data = tab.read()
+    bundle = make_probe(arc, tab_data, FRONTEND_BUNDLE_HASH, FRONTEND_BUNDLE_SHA256, b"[BUNDLE] Grappling Hook")
+    loose = make_probe(arc, tab_data, FRONTEND_LOOSE_HASH, FRONTEND_SHA256, b"[LOOSE] Grappling Hook")
+    backup = bundle[0] + loose[0]
+    if backup_path.exists():
+        check(backup_path.read_bytes() == backup, f"refusing to replace a different probe backup at {backup_path}")
+    else:
+        with backup_path.open("xb") as out:
+            out.write(backup)
+            out.flush()
+            os.fsync(out.fileno())
+    check(backup_path.read_bytes() == backup, "probe backup verification failed")
+    apply_probe_edits(tab, arc, (bundle[1], loose[1]))
+    print(f"Installed native Controls label probe. Original archive bytes saved to {backup_path}")
+
+
+def restore_probe(tab, arc, backup_path):
+    backup = backup_path.read_bytes()
+    tab_data = tab.read()
+    edits = []
+    cursor = 0
+    for asset_hash, expected_hash in ((FRONTEND_BUNDLE_HASH, FRONTEND_BUNDLE_SHA256),
+                                      (FRONTEND_LOOSE_HASH, FRONTEND_SHA256)):
+        tag, tab_offset, arc_offset, stock_size, patch_size, patch_hash = BACKUP_FORMAT.unpack_from(backup, cursor)
+        cursor += BACKUP_FORMAT.size
+        original = backup[cursor:cursor + patch_size]
+        cursor += patch_size
+        check(tag == BACKUP_TAG and len(original) == patch_size and 0 < stock_size < patch_size and
+              hashlib.sha256(original[:stock_size]).hexdigest() == expected_hash, "invalid Controls probe backup")
+        current_tab, current_arc, current_size, capacity = bundle_entry(tab_data, asset_hash)
+        check((current_tab, current_arc) == (tab_offset, arc_offset) and patch_size <= capacity and
+              current_size in (stock_size, patch_size), f"pc1.tab differs from the probe backup for {asset_hash:#x}")
+        current = read_range(arc, arc_offset, patch_size)
+        check(current == original or hashlib.sha256(current).digest() == patch_hash,
+              f"pc1.arc differs from the probe backup for {asset_hash:#x}")
+        if current != original or current_size != stock_size:
+            edits.append(((tab_offset, arc_offset), current_size, current, stock_size, original))
+    check(cursor == len(backup), "unexpected data after the Controls probe backup")
+    apply_probe_edits(tab, arc, edits)
+    print(f"Verified both restored stock frontend records. Backup kept at {backup_path}")
+
+
+def edit_stock_archive(game, operation, backup_name, stem):
     archive = game / "archives_win32"
-    with exclusive_archive(archive / "pc1.tab") as tab, exclusive_archive(archive / "pc1.arc") as arc:
-        operation = restore_archive if restore else install_archive
-        operation(tab, arc, game / BACKUP_NAME)
+    with exclusive_archive(archive / f"{stem}.tab") as tab, exclusive_archive(archive / f"{stem}.arc") as arc:
+        operation(tab, arc, game / backup_name)
 
 
 def main():
@@ -449,25 +618,35 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--install-archive", action="store_true", help="Back up and patch the stock frontend archive")
     mode.add_argument("--restore-archive", action="store_true", help="Restore the stock frontend archive from backup")
+    mode.add_argument("--install-probe", action="store_true", help="Mark the two stock frontend copies in Controls")
+    mode.add_argument("--restore-probe", action="store_true", help="Restore both frontend copies from probe backup")
+    mode.add_argument("--install-live-archive", action="store_true", help="Back up and patch the active pc4 frontend")
+    mode.add_argument("--restore-live-archive", action="store_true", help="Restore the active pc4 frontend from backup")
+    parser.add_argument("--probe", action="store_true", help="Use a frontend source marker instead of the release row")
     args = parser.parse_args()
-    if (args.stage is None) == (not args.install_archive and not args.restore_archive):
-        parser.error("specify a staging directory, --install-archive, or --restore-archive")
+    pc4_hash = COMPRESSED_FRONTENDS["pc4"][0]
+    live_backup = LIVE_PROBE_BACKUP_NAME if args.probe else LIVE_BACKUP_NAME
+    install_live = partial(install_archive, asset_hash=FRONTEND_COMPRESSED_HASH, stock_hash=pc4_hash,
+                           build=partial(patch_live_frontend, probe=args.probe))
+    restore_live = partial(restore_archive, asset_hash=FRONTEND_COMPRESSED_HASH, stock_hash=pc4_hash,
+                           build=partial(patch_live_frontend, probe=args.probe))
+    operations = ((args.install_archive, install_archive, BACKUP_NAME, "pc1"),
+                  (args.restore_archive, restore_archive, BACKUP_NAME, "pc1"),
+                  (args.install_probe, install_probe, PROBE_BACKUP_NAME, "pc1"),
+                  (args.restore_probe, restore_probe, PROBE_BACKUP_NAME, "pc1"),
+                  (args.install_live_archive, install_live, live_backup, "pc4"),
+                  (args.restore_live_archive, restore_live, live_backup, "pc4"))
+    archive_mode = next(((operation, backup, stem) for enabled, operation, backup, stem in operations if enabled), None)
+    if (args.stage is None) == (archive_mode is None):
+        parser.error("specify a staging directory or one archive operation")
+    if args.probe and args.stage is None and not (args.install_live_archive or args.restore_live_archive):
+        parser.error("--probe requires a staging directory or a live archive operation")
     try:
-        if args.stage is None:
-            edit_stock_archive(args.game, args.restore_archive)
+        if archive_mode is not None:
+            edit_stock_archive(args.game, *archive_mode)
             return
-        stock = read_frontend_bundle(args.game)
-        patched = patch_bundle(stock)
-        dest = args.stage / "dropzone" / "gui" / "frontend.bl"
-        if dest.exists():
-            check(dest.read_bytes() == patched, f"refusing to replace a different {dest}")
-        else:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            with dest.open("xb") as out:
-                out.write(patched)
-        verify_bundle(dest.read_bytes(), stock)
-        print(f"Verified native Release Tether row in {dest}")
-    except (OSError, ValueError, struct.error) as error:
+        stage_live_frontend(args.game, args.stage, args.probe)
+    except (OSError, ValueError, struct.error, zlib.error) as error:
         parser.exit(1, f"{error}\n")
 
 
