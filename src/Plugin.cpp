@@ -51,6 +51,11 @@ std::atomic<void*> pendingRelease{nullptr};
 struct Vec3
 {
     float x, y, z;
+
+    bool operator==(const Vec3& other) const
+    {
+        return x == other.x && y == other.y && z == other.z;
+    }
 };
 
 struct GrappleGesture
@@ -59,6 +64,8 @@ struct GrappleGesture
     void* device;
     void* action;
     void* firstAnchor;
+    Vec3 firstAim;
+    bool firing;
 };
 
 SRWLOCK gestureLock = SRWLOCK_INIT;
@@ -66,8 +73,14 @@ GrappleGesture gesture{};
 
 enum class GrappleMode : unsigned
 {
+    AlignShot = 1,
+    LaunchShot = 2,
+    GroundFlight = 3,
     GroundShot = 4,
-    WallShot = 5
+    WallShot = 5,
+    WallFlight = 6,
+    Attached = 8,
+    DirectFlight = 10
 };
 
 struct ReleasedGrapple
@@ -76,7 +89,6 @@ struct ReleasedGrapple
     void* device;
     void* first;
     void* second;
-    GrappleMode mode;
 };
 
 ReleasedGrapple releasedGrapple{};
@@ -494,38 +506,58 @@ bool ConnectAnchors(void* device, void* first, void* second)
     return true;
 }
 
-struct EntityRef
+Vec3* PlayerAim(const void* character)
 {
-    void* entity;
-    void* control;
-};
+    auto* aim = Field<BYTE*>(character, 0xa34);
+    return aim ? reinterpret_cast<Vec3*>(aim + 0x44) : nullptr;
+}
 
-bool GrappleAnchor(const jc2::Player& player, void* anchor, GrappleMode mode)
+Vec3* ControllerAim(const void* character)
 {
-    using StartAction = bool(__thiscall*)(const void*, const void*, unsigned);
-    using Detach = void(__thiscall*)(void*);
-    using CopyReference = void(__thiscall*)(EntityRef*, const void*);
-    using Attach = void(__thiscall*)(void*, const Vec3*, const Vec3*, unsigned, EntityRef, EntityRef);
+    const auto* manager = Field<const void*>(Address(kPlayerManager));
+    const auto* entry = manager ? Field<const void*>(manager, 0x3570) : nullptr;
+    if (!entry || Field<const void*>(entry, 0x48) != character)
+        return nullptr;
+    auto* aim = Field<BYTE*>(entry, 0x184);
+    return aim ? reinterpret_cast<Vec3*>(aim + 0x44) : nullptr;
+}
 
-    const auto point = AnchorPosition(anchor);
-    if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z))
-        return false;
+bool IsLaunchMode(GrappleMode mode)
+{
+    return mode == GrappleMode::AlignShot || mode == GrappleMode::LaunchShot ||
+           mode == GrappleMode::GroundShot || mode == GrappleMode::WallShot || mode == GrappleMode::Attached;
+}
 
-    const auto start = reinterpret_cast<StartAction>(Address(0x73f7f0));
-    if (mode == GrappleMode::WallShot)
-        start(player.character, Address(0x1196f64), 0);
-    else if (mode == GrappleMode::GroundShot)
-        start(player.character, Address(0x1196f2c), 2);
+bool FireNativeShot(NativeActionUpdate native, const jc2::Player& player, Vec3 firstAim,
+                    void* action, const void* reference, void* input, float dt)
+{
+    const WireScope scope(player, player.character, ScopeKind::Aim);
+    auto& mode = *reinterpret_cast<GrappleMode*>(static_cast<BYTE*>(action) + 0x38);
+    if (mode == GrappleMode::Attached)
+    {
+        using Detach = void(__thiscall*)(void*);
+        reinterpret_cast<Detach>(Address(0x7504b0))(player.device);
+        mode = GrappleMode::GroundShot;
+    }
 
-    const auto* bytes = static_cast<const BYTE*>(anchor);
-    EntityRef target{}, shape{};
-    reinterpret_cast<CopyReference>(Address(0x75afb0))(&target, bytes);
-    reinterpret_cast<CopyReference>(Address(0x716500))(&shape, bytes + 0x20);
-    const Vec3 normal = Field<Vec3>(anchor, 0x30);
-    reinterpret_cast<Detach>(Address(0x7504b0))(player.device);
-    reinterpret_cast<Attach>(Address(0x538470))(player.device, &point, &normal, Field<unsigned>(anchor, 0x40),
-                                                target, shape);
-    return Field<const void*>(player.device, 0x128) != nullptr;
+    auto* aim = PlayerAim(player.character);
+    if (!aim || !std::isfinite(firstAim.x) || !std::isfinite(firstAim.y) || !std::isfinite(firstAim.z))
+        return native(action, reference, input, dt);
+
+    auto* controllerAim = ControllerAim(player.character);
+    const Vec3 liveControllerAim = controllerAim ? *controllerAim : Vec3{};
+    const Vec3 liveAim = *aim;
+    if (controllerAim)
+        *controllerAim = firstAim;
+    *aim = firstAim;
+    const bool finished = native(action, reference, input, dt);
+    if (mode == GrappleMode::GroundFlight || mode == GrappleMode::WallFlight || mode == GrappleMode::DirectFlight)
+        Log("The stock grapple action entered projectile flight.\r\n");
+    if (*aim == firstAim)
+        *aim = liveAim;
+    if (controllerAim && *controllerAim == firstAim)
+        *controllerAim = liveControllerAim;
+    return finished;
 }
 
 bool __fastcall CanFire(void* action, void*, const void* characterInterface)
@@ -556,10 +588,11 @@ void __fastcall Fire(void* action, void*, const void* characterReference)
     gesture = {};
     const bool busy = TargetSlot(player.device) != nullptr;
     native(action, characterReference);
-    if (Field<BYTE>(action, 0x31) && !Field<BYTE>(action, 0x33))
+    const auto* aim = PlayerAim(player.character);
+    if (aim && Field<BYTE>(action, 0x31) && !Field<BYTE>(action, 0x33))
     {
         auto* anchor = busy ? SampleTarget(player.device) : TakeTarget(player.device);
-        gesture = {player.character, player.device, action, anchor};
+        gesture = {player.character, player.device, action, anchor, *aim, false};
         Log(gesture.firstAnchor ? "Grapple held. Captured the first anchor without firing.\r\n"
                                 : "Grapple held with no valid first anchor.\r\n");
     }
@@ -591,6 +624,17 @@ bool __fastcall UpdateFire(void* action, void*, const void* characterReference, 
         return native(action, characterReference, input, dt);
     }
 
+    if (gesture.firing)
+    {
+        const auto aim = gesture.firstAim;
+        const bool launching = IsLaunchMode(Field<GrappleMode>(action, 0x38));
+        if (!launching)
+            gesture = {};
+        ReleaseSRWLockExclusive(&gestureLock);
+        return launching ? FireNativeShot(native, player, aim, action, characterReference, input, dt)
+                         : native(action, characterReference, input, dt);
+    }
+
     const unsigned phase = InputPhase(input, Field<unsigned>(action, 0x24));
     if (!input || phase == 2 || phase == 3 || releasedGrapple.first)
     {
@@ -598,15 +642,22 @@ bool __fastcall UpdateFire(void* action, void*, const void* characterReference, 
         return false;
     }
 
-    if (gesture.firstAnchor)
+    auto* first = gesture.firstAnchor;
+    auto* second = first ? SampleTarget(player.device) : nullptr;
+    if (!first || !SeparateAnchors(first, second))
     {
-        releasedGrapple = {player.character, player.device, gesture.firstAnchor, SampleTarget(player.device),
-                           Field<GrappleMode>(action, 0x38)};
+        Log(!first ? "No first tether anchor. Firing the native grapple on release.\r\n"
+                   : second ? "Both tether samples matched. Firing the native grapple on release.\r\n"
+                            : "No second tether anchor. Firing the native grapple on release.\r\n");
+        const auto aim = gesture.firstAim;
+        gesture.firstAnchor = nullptr;
+        gesture.firing = true;
+        DestroyTarget(second);
+        DestroyTarget(first);
+        ReleaseSRWLockExclusive(&gestureLock);
+        return FireNativeShot(native, player, aim, action, characterReference, input, dt);
     }
-    else
-    {
-        Log("Grapple released without a first anchor.\r\n");
-    }
+    releasedGrapple = {player.character, player.device, first, second};
     gesture = {};
     ReleaseSRWLockExclusive(&gestureLock);
 
@@ -626,7 +677,7 @@ void CommitGrapple(const jc2::Player& player)
     }
     const auto released = releasedGrapple;
     releasedGrapple = {};
-    if (gesture.firstAnchor && (gesture.device != player.device || gesture.character != player.character))
+    if (gesture.action && (gesture.device != player.device || gesture.character != player.character))
     {
         DestroyTarget(gesture.firstAnchor);
         gesture = {};
@@ -637,22 +688,12 @@ void CommitGrapple(const jc2::Player& player)
     if (released.first && released.device == player.device && released.character == player.character)
     {
         const auto oldPair = jc2::PausePair(ReadWireList(player.device), Address(kWireVtable));
-        if (SeparateAnchors(released.first, released.second))
-        {
-            if (ConnectAnchors(player.device, released.first, released.second))
-                Log("Grapple released. Connected both anchors as a tether.\r\n");
-            else
-            {
-                jc2::ResumePair(ReadWireList(player.device), oldPair, Address(kWireVtable));
-                Log("The game could not create a tether. Kept the existing lines.\r\n");
-            }
-        }
+        if (ConnectAnchors(player.device, released.first, released.second))
+            Log("Grapple released. Connected both anchors as a tether.\r\n");
         else
         {
-            const bool attached = GrappleAnchor(player, released.first, released.mode);
             jc2::ResumePair(ReadWireList(player.device), oldPair, Address(kWireVtable));
-            Log(attached ? "Grapple released without a second anchor. Attached Rico to the first anchor.\r\n"
-                         : "Grapple released without a second anchor. The game rejected the player attachment.\r\n");
+            Log("The game could not create a tether. Kept the existing lines.\r\n");
         }
     }
     DestroyTarget(released.second);
@@ -772,7 +813,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log("Independent Tether 0.1.7 preview: waiting for a live player controller.\r\n");
+    Log("Independent Tether 0.1.8 preview: waiting for a live player controller.\r\n");
     const HANDLE worker = CreateThread(nullptr, 0, WaitForPlayer, nullptr, 0, nullptr);
     if (worker)
         CloseHandle(worker);
