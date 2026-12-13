@@ -49,6 +49,7 @@ void* nextImpact;
 void* nextFireUpdate;
 void* nextUpperBodyEvent;
 void* nextMovementEvent;
+void* nextGrappleTargetMatrix;
 std::atomic<bool> releaseLogicReady{false};
 std::atomic<void*> grappleAction{nullptr};
 std::atomic<const void*> grappleOwner{nullptr};
@@ -405,6 +406,84 @@ struct Point
     float x, y, z;
 };
 
+SRWLOCK wallGripLock = SRWLOCK_INIT;
+const void* wallGripOwner{};
+Point wallGripPoint{};
+
+bool IsWallGrip(const void* character)
+{
+    const auto movement = MovementState(character);
+    return movement == Field<unsigned>(Address(0x11970bc)) ||
+           movement == Field<unsigned>(Address(0x1196e08));
+}
+
+void SaveWallGrip(const jc2::Player& player)
+{
+    AcquireSRWLockShared(&wallGripLock);
+    const bool saved = wallGripOwner == player.character;
+    ReleaseSRWLockShared(&wallGripLock);
+    if (saved)
+        return;
+
+    Point point{};
+    if (ActiveWire(player.device))
+    {
+        using AnchorPosition = Point*(__thiscall*)(const void*, Point*);
+        reinterpret_cast<AnchorPosition>(Address(0x678000))(player.device, &point);
+    }
+    else
+    {
+        using GrappleTarget = const Point*(__thiscall*)(const void*);
+        point = *reinterpret_cast<GrappleTarget>(Address(0x6934b0))(player.device);
+    }
+    AcquireSRWLockExclusive(&wallGripLock);
+    wallGripPoint = point;
+    wallGripOwner = player.character;
+    ReleaseSRWLockExclusive(&wallGripLock);
+
+    if (loggingEnabled)
+    {
+        char message[128];
+        std::snprintf(message, sizeof(message), "Preserved the building grip at (%.2f, %.2f, %.2f).\r\n",
+                      point.x, point.y, point.z);
+        Log(message);
+    }
+}
+
+void ClearWallGrip(const jc2::Player& player)
+{
+    AcquireSRWLockShared(&wallGripLock);
+    const auto* owner = wallGripOwner;
+    ReleaseSRWLockShared(&wallGripLock);
+    if (!owner || (player.character == owner && IsWallGrip(owner)))
+        return;
+    AcquireSRWLockExclusive(&wallGripLock);
+    if (wallGripOwner == owner)
+        wallGripOwner = nullptr;
+    ReleaseSRWLockExclusive(&wallGripLock);
+}
+
+bool __fastcall GrappleTargetMatrix(const void* proxy, void*, float* matrix)
+{
+    AcquireSRWLockShared(&wallGripLock);
+    const bool useGrip = matrix && wallGripOwner && Field<const void*>(proxy, 4) == wallGripOwner;
+    const auto grip = wallGripPoint;
+    ReleaseSRWLockShared(&wallGripLock);
+    if (useGrip)
+    {
+        const float transform[16]{
+            1, 0, 0, 0,
+            0, 1, 0, 0,
+            0, 0, 1, 0,
+            grip.x, grip.y, grip.z, 1,
+        };
+        std::memcpy(matrix, transform, sizeof(transform));
+        return true;
+    }
+    using NativeMatrix = bool(__thiscall*)(const void*, float*);
+    return reinterpret_cast<NativeMatrix>(nextGrappleTargetMatrix)(proxy, matrix);
+}
+
 float DistanceSquared(const Point& a, const Point& b)
 {
     const float x = a.x - b.x;
@@ -627,6 +706,7 @@ bool __fastcall UpdateFire(void* action, void*, const void* reference, void* inp
         const auto* previousOwner = wallShotOwner;
         wallShotOwner = player.character;
         // The wall launch moves Rico. The upper-body launch only fires and aims the hook.
+        SaveWallGrip(player);
         if (ActiveWire(player.device))
         {
             using ClearPlayerWire = void(__thiscall*)(void*);
@@ -785,17 +865,18 @@ void AttachReleaseTiming(const void* owner)
         return;
     const Callback callbacks[]{
         {"Fire update", 0xec3af0, 0x61d6b0, reinterpret_cast<void*>(&UpdateFire), &nextFireUpdate},
+        {"Grapple target matrix", 0xe488e8, 0x7ffaa0, reinterpret_cast<void*>(&GrappleTargetMatrix), &nextGrappleTargetMatrix},
         EventCallback(owner, 0x48c, reinterpret_cast<void*>(&MovementEvent), &nextMovementEvent),
         EventCallback(owner, 0x49c, reinterpret_cast<void*>(&UpperBodyEvent), &nextUpperBodyEvent),
     };
-    if (!callbacks[1].slot || !callbacks[2].slot)
+    if (!callbacks[2].slot || !callbacks[3].slot)
     {
         LogOnce(WaitingForLayers, "Waiting for the native hook-hit animation layers.\r\n");
         return;
     }
     if (InterlockedCompareExchange(&timingInstall, 1, 0) != 0)
         return;
-    const auto count = callbacks[1].slot == callbacks[2].slot ? 2u : 3u;
+    const auto count = callbacks[2].slot == callbacks[3].slot ? 3u : 4u;
     const bool installed = InstallCallbacks(callbacks, count);
     releaseLogicReady.store(installed);
     Log(installed ? "Stock grapple release handling attached.\r\n"
@@ -827,6 +908,7 @@ void __fastcall UpdateAim(void* controller, void*)
         nativeAim(controller);
         return;
     }
+    ClearWallGrip(player);
     if (player.device && owner == player.character)
     {
         AttachReleaseTiming(owner);
@@ -895,7 +977,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log("Independent Tether 0.1.14 preview: waiting for a live player controller.\r\n");
+    Log("Independent Tether 0.1.15 preview: waiting for a live player controller.\r\n");
     const HANDLE worker = CreateThread(nullptr, 0, WaitForPlayer, nullptr, 0, nullptr);
     if (worker)
         CloseHandle(worker);
