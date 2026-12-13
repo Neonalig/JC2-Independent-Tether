@@ -1,235 +1,129 @@
 #include "RetractionAudio.h"
 
 #include <Windows.h>
-#include <mfapi.h>
-#include <mfidl.h>
-#include <mfreadwrite.h>
-#include <shlwapi.h>
-#include <wrl/client.h>
-#include <xaudio2.h>
-
-#include <algorithm>
-#include <cstring>
-#include <cwchar>
-#include <vector>
 
 namespace jc2
 {
 namespace
 {
-using Microsoft::WRL::ComPtr;
+constexpr char kReelEvent[] = "Parachute/grappling_hook/grappling_reel_loop";
+constexpr unsigned kInfoOnly = 4;
 
-struct Clip
+struct EventInfo
 {
-    std::vector<BYTE> pcm;
-    WAVEFORMATEX format{};
+    int unused[4];
+    int activeInstances;
+    int remaining[27];
 };
 
-struct BankSample
+template<class Function>
+Function Export(const char* name)
 {
-    DWORD index;
-    const char* name;
-    DWORD offset;
-    DWORD size;
+    return reinterpret_cast<Function>(GetProcAddress(GetModuleHandleW(L"fmod_event.dll"), name));
+}
+
+struct EventApi
+{
+    int (WINAPI* getEvent)(void*, const char*, unsigned, void**);
+    int (WINAPI* getInfo)(void*, int*, const char**, EventInfo*);
+    int (WINAPI* getParameter)(void*, const char*, void**);
+    int (WINAPI* setValue)(void*, float);
+    int (WINAPI* setPosition)(void*, const Point*, const Point*, const Point*);
+    int (WINAPI* start)(void*);
+    int (WINAPI* stop)(void*, int);
+
+    bool Available() const
+    {
+        return getEvent && getInfo && getParameter && setValue && setPosition && start && stop;
+    }
 };
 
-constexpr DWORD GrappleBank = 0x4b0c000;
-constexpr BankSample Reel{24, "Reel_loop_01.wav", 0x53c00, 16928};
-constexpr BankSample Break{32, "grappling_detatch_dual_03.wav", 0x750e0, 9728};
-Clip reelClip, breakClip;
-IXAudio2SourceVoice* motor{};
-IXAudio2SourceVoice* snap{};
-bool initialized;
-UINT32 frameOffset{};
+void* currentSystem;
+void* reel;
+void* speed;
 
-bool ReadAt(HANDLE file, DWORD offset, void* data, DWORD size)
+void SetFocus(const EventApi& api, void* event)
 {
-    LARGE_INTEGER pos{};
-    pos.QuadPart = offset;
-    DWORD bytesRead{};
-    return SetFilePointerEx(file, pos, nullptr, FILE_BEGIN) &&
-           ReadFile(file, data, size, &bytesRead, nullptr) && bytesRead == size;
+    void* focus{};
+    if (api.getParameter(event, "focus", &focus) == 0 && focus)
+        api.setValue(focus, 1.0f);
 }
 
-bool DecodeGrappleSample(LPCWSTR archivePath, const BankSample& sample, Clip& clip)
+bool Snap(const EventApi& api, void* system, const Point& position)
 {
-    const HANDLE archive = CreateFileW(archivePath, GENERIC_READ, FILE_SHARE_READ, nullptr,
-                                       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (archive == INVALID_HANDLE_VALUE)
+    void* event{};
+    if (api.getEvent(system, "Parachute/grappling_hook/grappling_detatch_dual", 0, &event) != 0 || !event)
         return false;
-    DWORD header[4]{};
-    char name[30]{};
-    DWORD storedSize{};
-    const DWORD sampleHeader = GrappleBank + 48 + sample.index * 80;
-    std::vector<BYTE> encoded(sample.size);
-    const bool read = ReadAt(archive, GrappleBank, header, sizeof(header)) &&
-        std::memcmp(header, "FSB4", 4) == 0 && header[1] == 34 && header[2] == 2736 &&
-        sample.offset + sample.size <= header[3] &&
-        ReadAt(archive, sampleHeader + 2, name, sizeof(name)) &&
-        std::strncmp(name, sample.name, sizeof(name)) == 0 &&
-        ReadAt(archive, sampleHeader + 36, &storedSize, sizeof(storedSize)) && storedSize == sample.size &&
-        ReadAt(archive, GrappleBank + 48 + header[2] + sample.offset, encoded.data(), sample.size);
-    CloseHandle(archive);
-    if (!read)
-        return false;
+    api.setPosition(event, &position, nullptr, nullptr);
+    SetFocus(api, event);
+    return api.start(event) == 0;
+}
+}
 
-    ComPtr<IStream> memory;
-    memory.Attach(SHCreateMemStream(encoded.data(), sample.size));
-    ComPtr<IMFByteStream> stream;
-    if (!memory || FAILED(MFCreateMFByteStreamOnStream(memory.Get(), &stream)))
-        return false;
-    ComPtr<IMFAttributes> attributes;
-    if (SUCCEEDED(stream.As(&attributes)))
+bool PlayRetractionAudio(void* eventSystem, const Point& position, float strain, bool snapped)
+{
+    if (eventSystem != currentSystem)
     {
-        attributes->SetString(MF_BYTESTREAM_ORIGIN_NAME, L"grapple.mp3");
-        attributes->SetString(MF_BYTESTREAM_CONTENT_TYPE, L"audio/mpeg");
+        currentSystem = eventSystem;
+        reel = nullptr;
+        speed = nullptr;
     }
-
-    ComPtr<IMFSourceReader> reader;
-    ComPtr<IMFMediaType> type;
-    constexpr auto Audio = static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM);
-    if (FAILED(MFCreateSourceReaderFromByteStream(stream.Get(), nullptr, &reader)) ||
-        FAILED(MFCreateMediaType(&type)) ||
-        FAILED(type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio)) ||
-        FAILED(type->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM)) ||
-        FAILED(reader->SetCurrentMediaType(Audio, nullptr, type.Get())) ||
-        FAILED(reader->GetCurrentMediaType(Audio, &type)))
-        return false;
-    WAVEFORMATEX* format{};
-    UINT32 formatSize{};
-    if (FAILED(MFCreateWaveFormatExFromMFMediaType(type.Get(), &format, &formatSize)))
-        return false;
-    clip.format = *format;
-    CoTaskMemFree(format);
-    if (clip.format.wFormatTag != WAVE_FORMAT_PCM || clip.format.nBlockAlign == 0)
-        return false;
-
-    for (;;)
-    {
-        DWORD flags{};
-        ComPtr<IMFSample> decoded;
-        if (FAILED(reader->ReadSample(Audio, 0, nullptr, &flags, nullptr, &decoded)) ||
-            (flags & MF_SOURCE_READERF_ERROR))
-            return false;
-        if (decoded)
-        {
-            ComPtr<IMFMediaBuffer> pcm;
-            BYTE* bytes{};
-            DWORD length{};
-            if (FAILED(decoded->ConvertToContiguousBuffer(&pcm)) ||
-                FAILED(pcm->Lock(&bytes, nullptr, &length)))
-                return false;
-            clip.pcm.insert(clip.pcm.end(), bytes, bytes + length);
-            pcm->Unlock();
-        }
-        if (flags & MF_SOURCE_READERF_ENDOFSTREAM)
-            return clip.pcm.size() >= clip.format.nBlockAlign;
-    }
-}
-
-void Initialize()
-{
-    initialized = true;
-    const struct ComApartment
-    {
-        HRESULT status = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        ~ComApartment()
-        {
-            if (SUCCEEDED(status))
-                CoUninitialize();
-        }
-    } apartment;
-    if (FAILED(apartment.status) && apartment.status != RPC_E_CHANGED_MODE)
-        return;
-
-    wchar_t archive[MAX_PATH];
-    const DWORD pathLength = GetModuleFileNameW(nullptr, archive, ARRAYSIZE(archive));
-    if (!pathLength || pathLength >= ARRAYSIZE(archive))
-        return;
-    auto* filename = std::wcsrchr(archive, L'\\');
-    if (!filename || wcscpy_s(filename + 1, ARRAYSIZE(archive) - (filename + 1 - archive),
-                              L"archives_win32\\pc0.arc") != 0 ||
-        FAILED(MFStartup(MF_VERSION)))
-        return;
-    const bool loaded = DecodeGrappleSample(archive, Reel, reelClip) &&
-                        DecodeGrappleSample(archive, Break, breakClip);
-    MFShutdown();
-    if (!loaded)
-        return;
-
-    const auto library = LoadLibraryExW(L"xaudio2_9.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!library)
-        return;
-    using CreateAudio = HRESULT(WINAPI*)(IXAudio2**, UINT32, XAUDIO2_PROCESSOR);
-    const auto proc = GetProcAddress(library, "XAudio2Create");
-    CreateAudio create{};
-    std::memcpy(&create, &proc, sizeof(create));
-    IXAudio2* engine{};
-    if (!create || FAILED(create(&engine, 0, XAUDIO2_DEFAULT_PROCESSOR)))
-    {
-        FreeLibrary(library);
-        return;
-    }
-
-    IXAudio2MasteringVoice* output{};
-    if (FAILED(engine->CreateMasteringVoice(&output)) ||
-        FAILED(engine->CreateSourceVoice(&motor, &reelClip.format)) ||
-        FAILED(engine->CreateSourceVoice(&snap, &breakClip.format)))
-    {
-        if (motor)
-            motor->DestroyVoice();
-        if (output)
-            output->DestroyVoice();
-        motor = nullptr;
-        engine->Release();
-        FreeLibrary(library);
-        return;
-    }
-    motor->Start();
-    snap->Start();
-}
-
-void Queue(IXAudio2SourceVoice* voice, const Clip& clip, UINT32 begin = 0, UINT32 frames = 0)
-{
-    XAUDIO2_BUFFER buffer{};
-    buffer.pAudioData = clip.pcm.data();
-    buffer.AudioBytes = static_cast<UINT32>(clip.pcm.size());
-    buffer.PlayBegin = begin;
-    buffer.PlayLength = frames;
-    voice->SubmitSourceBuffer(&buffer);
-}
-}
-
-bool PlayRetractionAudio(float strain, bool snapped)
-{
-    if (!initialized && (strain >= 0 || snapped))
-        Initialize();
-    if (!motor)
-        return !initialized;
-    if (snapped || strain < 0)
-    {
-        motor->SetVolume(0);
-        motor->FlushSourceBuffers();
-        frameOffset = 0;
-        if (snapped)
-            Queue(snap, breakClip);
+    if (!eventSystem)
+        return strain < 0.0f && !snapped;
+    if (!reel && strain < 0.0f && !snapped)
         return true;
+
+    static const EventApi api{
+        Export<decltype(EventApi::getEvent)>("_FMOD_EventSystem_GetEvent@16"),
+        Export<decltype(EventApi::getInfo)>("_FMOD_Event_GetInfo@16"),
+        Export<decltype(EventApi::getParameter)>("_FMOD_Event_GetParameter@12"),
+        Export<decltype(EventApi::setValue)>("_FMOD_EventParameter_SetValue@8"),
+        Export<decltype(EventApi::setPosition)>("_FMOD_Event_Set3DAttributes@16"),
+        Export<decltype(EventApi::start)>("_FMOD_Event_Start@4"),
+        Export<decltype(EventApi::stop)>("_FMOD_Event_Stop@8")
+    };
+    if (!api.Available())
+        return false;
+    if (strain < 0.0f || snapped)
+    {
+        if (reel)
+            api.stop(reel, 1);
+        reel = nullptr;
+        speed = nullptr;
+        return !snapped || Snap(api, eventSystem, position);
     }
 
-    motor->SetFrequencyRatio(1.0f + 0.85f * strain);
-    motor->SetVolume(0.65f + 0.35f * strain);
-    XAUDIO2_VOICE_STATE state{};
-    motor->GetState(&state, XAUDIO2_VOICE_NOSAMPLESPLAYED);
-    const UINT32 totalFrames = static_cast<UINT32>(reelClip.pcm.size() / reelClip.format.nBlockAlign);
-    UINT32 remaining = reelClip.format.nSamplesPerSec / 10;
-    while (state.BuffersQueued < 2 && remaining)
+    // The stock event's speed parameter mixes its reel layers on a 0-80 scale.
+    const float reelSpeed = 18.0f + 62.0f * strain;
+    if (reel)
     {
-        const UINT32 frames = std::min(remaining, totalFrames - frameOffset);
-        Queue(motor, reelClip, frameOffset, frames);
-        frameOffset = (frameOffset + frames) % totalFrames;
-        remaining -= frames;
-        ++state.BuffersQueued;
+        if (api.setPosition(reel, &position, nullptr, nullptr) == 0 && api.setValue(speed, reelSpeed) == 0)
+            return true;
+        api.stop(reel, 1);
+        reel = nullptr;
+        speed = nullptr;
     }
+
+    // This event has one voice. Rico's own reel takes precedence when both are reeling.
+    void* description{};
+    EventInfo info{};
+    if (api.getEvent(eventSystem, kReelEvent, kInfoOnly, &description) != 0 || !description ||
+        api.getInfo(description, nullptr, nullptr, &info) != 0)
+        return false;
+    if (info.activeInstances > 0)
+        return true;
+
+    void* event{};
+    void* parameter{};
+    if (api.getEvent(eventSystem, kReelEvent, 0, &event) != 0 ||
+        !event || api.getParameter(event, "speed", &parameter) != 0 || !parameter)
+        return false;
+    api.setPosition(event, &position, nullptr, nullptr);
+    SetFocus(api, event);
+    if (api.setValue(parameter, reelSpeed) != 0 || api.start(event) != 0)
+        return false;
+    reel = event;
+    speed = parameter;
     return true;
 }
 }

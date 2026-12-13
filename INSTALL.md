@@ -38,7 +38,7 @@ Load the same save from the main menu. Check that the log reports gameplay callb
 8. Change both tether binds in Key Mapping and check that the game remembers them after a restart.
 9. Tether two free vehicles and hold Retract Tether. Both vehicles should move inward. Release the key midway and check that the tether stops shortening.
 10. Tether a vehicle to a wall and retract while hanging from a building. The vehicle should move toward the wall and Rico should stay attached to the building.
-11. Retract a tether between two fixed or jammed anchors. Listen for the stock reel sound to speed up before the tether snaps.
+11. Reel a box into a wall and keep holding after it wedges. Check that the player grapple reel loop speeds up before the tether snaps. Repeat with a vehicle wedged against a wall and with two fixed anchors.
 12. Restart with `Retraction=0` and check that Retract Tether has no effect.
 13. Restart with `InitialTug=0` and attach a vehicle to a wall. The second anchor should join without a lurch. Drive away until the rope runs out of slack.
 14. Try lower speed and strength settings. Check that retraction takes longer and pulls more gently.

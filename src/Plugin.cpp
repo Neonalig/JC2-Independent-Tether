@@ -539,10 +539,7 @@ unsigned MovementState(const void* character)
     return *reinterpret_cast<StateToken>(Address(0x7f5240))(character, 0);
 }
 
-struct Point
-{
-    float x, y, z;
-};
+using jc2::Point;
 
 struct PlayerWire
 {
@@ -591,6 +588,7 @@ SRWLOCK retractionLock = SRWLOCK_INIT;
 const jc2::Wire* retractWire{};
 const std::byte* retractEndpoints{};
 jc2::Retraction retraction;
+float retractLimit{};
 bool retractionStarted{};
 std::atomic<float> retractSound{-1.0f};
 std::atomic<bool> retractSnap{false};
@@ -637,6 +635,7 @@ void UpdateRetraction(jc2::Wire* wire, float dt)
     if (!retractionStarted)
     {
         retraction.Begin(distance);
+        retractLimit = hasConstraint ? *limit : distance;
         retractionStarted = true;
         if (loggingEnabled)
         {
@@ -646,15 +645,16 @@ void UpdateRetraction(jc2::Wire* wire, float dt)
             Log(message);
         }
     }
-    const float shorter = retraction.Shorten(distance, hasConstraint ? *limit : distance,
-                                             std::min(dt, 0.05f), hasConstraint, retractSpeed, retractStrength);
-    if (hasConstraint && shorter < *limit)
+    if (hasConstraint)
+        retractLimit = std::min(retractLimit, *limit);
+    retractLimit = retraction.Shorten(distance, retractLimit, std::min(dt, 0.05f),
+                                     hasConstraint, retractSpeed, retractStrength);
+    if (hasConstraint && retractLimit < *limit)
     {
-        // The Havok solver reads one aligned scalar from the existing constraint.
+        // Stock wire maintenance uses a separate rest length for its vehicle rules.
         LONG bits;
-        std::memcpy(&bits, &shorter, sizeof(bits));
+        std::memcpy(&bits, &retractLimit, sizeof(bits));
         InterlockedExchange(reinterpret_cast<volatile LONG*>(limit), bits);
-        std::memcpy(static_cast<BYTE*>(module) + 0x24, &shorter, sizeof(shorter));
         if (const auto* constraint = Field<const void*>(module))
         {
             using ActivateBody = void(__thiscall*)(void*);
@@ -665,25 +665,51 @@ void UpdateRetraction(jc2::Wire* wire, float dt)
                 activate(body);
         }
     }
-    const float strain = retraction.Strain();
-    retractSound.store(strain);
-    if (strain >= 1.0f)
+    retractSound.store(retraction.Strain());
+    if (retraction.ShouldSnap())
     {
         InterlockedExchange(reinterpret_cast<volatile LONG*>(&wire->life), 0);
         retractSnap.store(true);
-        Log("The tether snapped after retraction stalled.\r\n");
+        retractionStarted = false;
+        if (loggingEnabled)
+        {
+            char message[160];
+            std::snprintf(message, sizeof(message), "The tether snapped after %.2f s stalled at %.2f m (solver limit %.2f m).\r\n",
+                          retraction.stalled, distance, hasConstraint ? retractLimit : 0);
+            Log(message);
+        }
     }
+}
+
+void LogStockRetractionEnd(const char* observedAt)
+{
+    if (!loggingEnabled)
+        return;
+    char message[200];
+    std::snprintf(message, sizeof(message),
+                  "JC2 ended the tether %s after %.2f s of retraction (closest %.2f m, %.2f s stalled).\r\n",
+                  observedAt, retraction.elapsed, retraction.closestDistance, retraction.stalled);
+    Log(message);
 }
 
 void __fastcall WireTick(void* wire, void*, float dt, void* bounds)
 {
+    using NativeWireTick = void(__thiscall*)(void*, float, void*);
+    auto* tether = static_cast<jc2::Wire*>(wire);
+    const bool wasLive = retractionEnabled && tether->IsLivePair();
+    reinterpret_cast<NativeWireTick>(nextWireTick)(wire, dt, bounds);
     if (retractionEnabled && TryAcquireSRWLockExclusive(&retractionLock))
     {
-        UpdateRetraction(static_cast<jc2::Wire*>(wire), dt);
+        if (wasLive && tether == retractWire && !tether->IsLivePair() && retractionStarted)
+        {
+            LogStockRetractionEnd("during the wire update");
+            retractionStarted = false;
+            retractSound.store(-1.0f);
+        }
+        else
+            UpdateRetraction(tether, dt);
         ReleaseSRWLockExclusive(&retractionLock);
     }
-    using NativeWireTick = void(__thiscall*)(void*, float, void*);
-    reinterpret_cast<NativeWireTick>(nextWireTick)(wire, dt, bounds);
     if (!wallShotAction.load() || !TryAcquireSRWLockShared(&previewLock))
         return;
     auto preview = wirePreview;
@@ -1060,6 +1086,8 @@ void SelectRetraction(const jc2::Player& player, bool held)
         return;
     if (wire != retractWire || endpoints != retractEndpoints)
     {
+        if (held && !wire && retractionStarted)
+            LogStockRetractionEnd("before the controller update");
         retractWire = wire;
         retractEndpoints = endpoints;
         retractionStarted = false;
@@ -1405,8 +1433,11 @@ void __fastcall UpdateAim(void* controller, void*)
             SeedRetractBinding();
             const auto phase = InputPhase(input, kRetractTetherAction);
             SelectRetraction(player, !detachPressed && (phase == 2 || phase == 3));
-            if (!jc2::PlayRetractionAudio(retractSound.load(), retractSnap.exchange(false)))
-                LogOnce(MissingGrappleAudio, "Could not play the stock grapple samples from pc0.arc.\r\n");
+            const auto* sound = Field<const void*>(Address(0x12a2b38));
+            auto* events = sound && Field<const void*>(sound) == Address(0xf09e1c) ? Field<void*>(sound, 0xd0) : nullptr;
+            if (!jc2::PlayRetractionAudio(events, Field<Point>(owner, 0x18c), retractSound.load(),
+                                         retractSnap.exchange(false)))
+                LogOnce(MissingGrappleAudio, "Could not start or update the native grapple sound event.\r\n");
         }
         if (pendingRelease.load() && !scoped && TryAcquireSRWLockExclusive(&wireLock))
         {
@@ -1472,7 +1503,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log("Independent Tether 2.0.1 preview: waiting for a live player controller.\r\n");
+    Log("Independent Tether 2.0.2 preview: waiting for a live player controller.\r\n");
     const std::uint32_t keyLabelCalls[]{0xa3739f};
     if (!RedirectCalls(keyLabelCalls, 0x621080, reinterpret_cast<const void*>(&RetractKeyLabel)))
         Log("The Controls default binding hook was unavailable.\r\n");

@@ -2,5 +2,10 @@
 
 namespace jc2
 {
-bool PlayRetractionAudio(float strain, bool snapped);
+struct Point
+{
+    float x, y, z;
+};
+
+bool PlayRetractionAudio(void* eventSystem, const Point& position, float strain, bool snapped);
 }
