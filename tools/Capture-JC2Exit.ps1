@@ -1,4 +1,7 @@
-param([string]$ProcDump)
+param(
+    [string]$ProcDump,
+    [switch]$AcceptEula
+)
 
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
@@ -22,9 +25,29 @@ New-Item -ItemType Directory -Path $capture | Out-Null
 Write-Host "Capture folder: $capture"
 Write-Host 'Load the save after ProcDump reports that it is monitoring JustCause2.exe.'
 
-& $ProcDump -mm -e -t -n 2 $game[0].Id $capture |
-    Tee-Object -FilePath (Join-Path $capture 'ProcDump.log')
-$captureExitCode = $LASTEXITCODE
+$start = [System.Diagnostics.ProcessStartInfo]::new($ProcDump)
+$start.UseShellExecute = $false
+$start.RedirectStandardOutput = $true
+if ($AcceptEula) {
+    $start.ArgumentList.Add('-accepteula')
+}
+foreach ($argument in '-mm', '-e', '-t', '-n', '2', $game[0].Id, $capture) {
+    $start.ArgumentList.Add([string]$argument)
+}
+
+$process = [System.Diagnostics.Process]::Start($start)
+$captureLog = Join-Path $capture 'ProcDump.log'
+try {
+    & {
+        while ($null -ne ($line = $process.StandardOutput.ReadLine())) {
+            $line
+        }
+    } | Tee-Object -FilePath $captureLog
+    $process.WaitForExit()
+    $captureExitCode = $process.ExitCode
+} finally {
+    $process.Dispose()
+}
 
 foreach ($filename in 'JC2IndependentTether.log', 'JC2AdvancedConfigurator.log') {
     $log = Join-Path $gameFolder $filename
@@ -33,5 +56,8 @@ foreach ($filename in 'JC2IndependentTether.log', 'JC2AdvancedConfigurator.log')
     }
 }
 if ($captureExitCode -ne 0) {
+    if (Select-String -LiteralPath $captureLog -Pattern 'must accept EULA to continue' -Quiet) {
+        throw 'ProcDump requires one-time license acceptance. Review the terms in ProcDump.log, then rerun Capture-JC2Exit.ps1 -AcceptEula if you agree.'
+    }
     throw "ProcDump exited with code $captureExitCode. See ProcDump.log in $capture."
 }
