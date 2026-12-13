@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cwchar>
+#include <cstring>
 
 namespace
 {
@@ -30,6 +31,7 @@ using NativeFire = void(__thiscall*)(void*, const void*);
 using NativeImpact = void(__thiscall*)(void*, void*, void*, void*);
 using NativeActionUpdate = bool(__thiscall*)(void*, const void*, void*, float);
 using NativeInput = const void*(__thiscall*)(void*, unsigned);
+using NativeWireUpdate = void(__thiscall*)(jc2::Wire*, float, const void*);
 
 BYTE* image;
 HANDLE logFile = INVALID_HANDLE_VALUE;
@@ -45,8 +47,10 @@ void* nextCanFire;
 void* nextFire;
 void* nextImpact;
 void* nextFireUpdate;
+void* nextWireUpdate;
 std::atomic<bool> gestureReady{false};
 std::atomic<void*> pendingRelease{nullptr};
+std::atomic<jc2::Wire*> pendingWireTrace{nullptr};
 
 struct Vec3
 {
@@ -418,6 +422,53 @@ void*& TargetSlot(void* device)
     return *reinterpret_cast<void**>(static_cast<BYTE*>(device) + 0x214);
 }
 
+Vec3 AnchorPosition(const void* anchor)
+{
+    using Position = void(__thiscall*)(const void*, Vec3*);
+    Vec3 point{};
+    reinterpret_cast<Position>(Address(0x5eb3f0))(anchor, &point);
+    return point;
+}
+
+void PrepareAnchor(void* anchor)
+{
+    struct ShapeRef
+    {
+        void* object;
+        void* control;
+    };
+
+    struct alignas(16) Transform
+    {
+        float values[16];
+    };
+
+    using ResolveShape = void(__thiscall*)(const void*, ShapeRef*);
+    using ReleaseShape = void(__thiscall*)(ShapeRef*);
+    using ShapeTransform = void(__thiscall*)(void*, Transform*, bool);
+    using Invert = void(__thiscall*)(Transform*);
+    using TransformPoint = void(__cdecl*)(Vec3*, const Vec3*, const Transform*);
+
+    auto* shape = static_cast<BYTE*>(anchor) + 0x20;
+    ShapeRef strong{};
+    reinterpret_cast<ResolveShape>(Address(0x6d4a10))(shape, &strong);
+    if (strong.object)
+    {
+        // Aim targets carry an entity-local point. The wire renderer also reads a shape-local point.
+        BYTE entityAnchor[jc2::kEndpointSize];
+        std::memcpy(entityAnchor, anchor, sizeof(entityAnchor));
+        std::memset(entityAnchor + 0x20, 0, sizeof(ShapeRef));
+        const auto world = AnchorPosition(entityAnchor);
+        Transform transform{};
+        const auto* vtable = Field<const void*>(strong.object);
+        Field<ShapeTransform>(vtable, 0x38)(strong.object, &transform, true);
+        reinterpret_cast<Invert>(Address(0x4d00e0))(&transform);
+        auto* local = reinterpret_cast<Vec3*>(static_cast<BYTE*>(anchor) + 0x14);
+        reinterpret_cast<TransformPoint>(Address(0x4d8970))(local, &world, &transform);
+    }
+    reinterpret_cast<ReleaseShape>(Address(0x555bb0))(&strong);
+}
+
 void* TakeTarget(void* device)
 {
     using ResolveTarget = void(__thiscall*)(void*);
@@ -426,6 +477,8 @@ void* TakeTarget(void* device)
         reinterpret_cast<ResolveTarget>(Address(0x76f1d0))(device);
     auto* anchor = target;
     target = nullptr;
+    if (anchor)
+        PrepareAnchor(anchor);
     return anchor;
 }
 
@@ -447,14 +500,6 @@ void DestroyTarget(void* target)
     using Free = void(__cdecl*)(void*);
     reinterpret_cast<Destroy>(Address(0x5fc140))(target);
     reinterpret_cast<Free>(Address(0x440350))(target);
-}
-
-Vec3 AnchorPosition(void* anchor)
-{
-    using Position = void(__thiscall*)(void*, Vec3*);
-    Vec3 point{};
-    reinterpret_cast<Position>(Address(0x5eb3f0))(anchor, &point);
-    return point;
 }
 
 bool SeparateAnchors(void* first, void* second)
@@ -500,10 +545,35 @@ bool ConnectAnchors(void* device, void* first, void* second)
 
     auto* previous = sentinel->previous;
     auto* node = reinterpret_cast<MakeNode>(Address(0x933960))(list, sentinel, previous, &wire);
+    if (!node)
+    {
+        reinterpret_cast<Delete>(Address(0x56b250))(wire, 1);
+        return false;
+    }
+    jc2::PausePair(ReadWireList(device), Address(kWireVtable));
     reinterpret_cast<IncrementCount>(Address(0x4784e0))(list, 1);
     sentinel->previous = node;
     previous->next = node;
+    if (loggingEnabled && nextWireUpdate)
+        pendingWireTrace.store(wire);
     return true;
+}
+
+void __fastcall UpdateWire(jc2::Wire* wire, void*, float dt, const void* bounds)
+{
+    auto* expected = wire;
+    const bool trace = pendingWireTrace.compare_exchange_strong(expected, nullptr);
+    reinterpret_cast<NativeWireUpdate>(nextWireUpdate)(wire, dt, bounds);
+    if (trace)
+    {
+        char message[160];
+        const auto begin = Field<std::uintptr_t>(wire, 0x34);
+        const auto end = Field<std::uintptr_t>(wire, 0x38);
+        const auto points = begin && end >= begin ? (end - begin) / sizeof(Vec3) : 0;
+        std::snprintf(message, sizeof(message), "First tether tick produced %u render points. Tether is %s.\r\n",
+                      static_cast<unsigned>(points), wire->IsLivePair() ? "live" : "expired");
+        Log(message);
+    }
 }
 
 Vec3* PlayerAim(const void* character)
@@ -687,14 +757,10 @@ void CommitGrapple(const jc2::Player& player)
     scoped = true;
     if (released.first && released.device == player.device && released.character == player.character)
     {
-        const auto oldPair = jc2::PausePair(ReadWireList(player.device), Address(kWireVtable));
         if (ConnectAnchors(player.device, released.first, released.second))
-            Log("Grapple released. Connected both anchors as a tether.\r\n");
+            Log("Grapple released. Created a wire with two endpoints.\r\n");
         else
-        {
-            jc2::ResumePair(ReadWireList(player.device), oldPair, Address(kWireVtable));
             Log("The game could not create a tether. Kept the existing lines.\r\n");
-        }
     }
     DestroyTarget(released.second);
     DestroyTarget(released.first);
@@ -731,6 +797,12 @@ void __fastcall UpdateAim(void* controller, void*)
             gestureReady.store(installed);
             Log(installed ? "Grapple release dispatcher attached.\r\n"
                           : "The grapple release dispatcher slot is unavailable.\r\n");
+            if (installed && loggingEnabled)
+            {
+                const Callback wireUpdate{
+                    "Wire update", 0xeba9d4, 0x6a72e0, reinterpret_cast<void*>(&UpdateWire), &nextWireUpdate};
+                InstallCallbacks(&wireUpdate, 1);
+            }
         }
         InterlockedExchange(&gameplayInstall, ready ? 2 : -1);
         Log(ready ? "Gameplay callbacks attached on the player controller thread.\r\n"
@@ -744,7 +816,6 @@ void __fastcall UpdateAim(void* controller, void*)
     }
     if (player.device && owner == player.character)
     {
-        CommitGrapple(player);
         if (ReleaseTetherPressed(owner))
             pendingRelease.store(player.device);
         if (pendingRelease.load() && !scoped && TryAcquireSRWLockExclusive(&wireLock))
@@ -759,8 +830,16 @@ void __fastcall UpdateAim(void* controller, void*)
             ReleaseSRWLockExclusive(&wireLock);
         }
     }
-    const WireScope scope(player, owner, ScopeKind::Aim);
-    nativeAim(controller);
+    {
+        const WireScope scope(player, owner, ScopeKind::Aim);
+        nativeAim(controller);
+    }
+    if (player.device && owner == player.character)
+    {
+        const auto current = LocalPlayer();
+        if (current.character == owner && current.device == player.device)
+            CommitGrapple(current);
+    }
 }
 
 
@@ -813,7 +892,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log("Independent Tether 0.1.8 preview: waiting for a live player controller.\r\n");
+    Log("Independent Tether 0.1.9 preview: waiting for a live player controller.\r\n");
     const HANDLE worker = CreateThread(nullptr, 0, WaitForPlayer, nullptr, 0, nullptr);
     if (worker)
         CloseHandle(worker);

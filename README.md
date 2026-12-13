@@ -20,11 +20,17 @@ On first run, review the license in `ProcDump.log`. If you agree, run `& .\build
 cmake -S . -B build -A Win32
 cmake --build build --config RelWithDebInfo
 ctest --test-dir build -C RelWithDebInfo --output-on-failure
-cmake --install build --config RelWithDebInfo --prefix releases/0.1.8-preview
+cmake --install build --config RelWithDebInfo --prefix releases/0.1.9-preview
 ```
 
-Generate the native Controls override from the matching Steam installation. The builder reads the stock archives and writes the preview's `dropzone/gui/frontend.bl`.
+Close JC2 before installing the key-mapping row. Use the game folder from your Steam library. The tool backs up the affected bytes from the stock archives to `JC2IndependentTether.frontend.bak` in the game folder.
 
 ```powershell
-python tools/Build-NativeControls.py "<Just Cause 2 install directory>" releases/0.1.8-preview
+python tools/Build-NativeControls.py "<Just Cause 2 install directory>" --install-archive
+```
+
+Restore the stock key-mapping screen from that backup with JC2 closed.
+
+```powershell
+python tools/Build-NativeControls.py "<Just Cause 2 install directory>" --restore-archive
 ```
