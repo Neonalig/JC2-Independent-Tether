@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(JC2IndependentTether VERSION 0.1.6 LANGUAGES CXX)
+project(JC2IndependentTether VERSION 0.1.7 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Build with MSVC for Win32.")
@@ -10,10 +10,8 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_compile_options(/W4 /WX /permissive-)
 
-enable_language(RC)
-add_library(JC2IndependentTether MODULE src/Plugin.cpp src/ReleaseBinding.cpp src/ReleaseSettings.rc)
+add_library(JC2IndependentTether MODULE src/Plugin.cpp)
 target_compile_definitions(JC2IndependentTether PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(JC2IndependentTether PRIVATE comctl32 xinput9_1_0)
 target_link_options(JC2IndependentTether PRIVATE "/PDBALTPATH:JC2IndependentTether.pdb")
 set_target_properties(JC2IndependentTether PROPERTIES SUFFIX ".asi")
 install(TARGETS JC2IndependentTether LIBRARY DESTINATION .)

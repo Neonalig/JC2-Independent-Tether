@@ -1,8 +1,8 @@
 # JC2 Independent Tether
 
-Preview for the Win32 Steam executable 1.0.0.2. Use the bound Grapple action for traversal and Dual-Hook. Rico can grapple while one completed tether stays connected. A successful new tether replaces the previous one. F9 releases the completed tether, and F10 opens Independent Tether Settings during play.
+Preview for the Win32 Steam executable 1.0.0.2. Hold Grapple to mark the first anchor. Release with a second anchor to tether the pair, or release into empty space to grapple Rico to the first anchor. A successful new tether replaces the previous one. Bind Release Tether in the game's Key Mapping menu.
 
-The ASI attaches its grapple callbacks on the first update of a live player controller. It changes callback pointers on non-executable pages. During a player grapple, it preserves the completed wire across the game's aim, fire, and impact callbacks. Overlapping callbacks share the active preservation scope without waiting on each other. When Rico starts a replacement from an existing grapple, the ASI suspends the reel while Grapple is held and uses the game's tether aim for the second target.
+The ASI attaches its grapple callbacks on the first update of a live player controller. It changes callback pointers on non-executable pages. Gameplay callbacks capture the two aim samples without starting a grapple. The player controller commits the selected action after release.
 
 See [installation and playtest steps](INSTALL.md).
 
@@ -20,5 +20,11 @@ On first run, review the license in `ProcDump.log`. If you agree, run `& .\build
 cmake -S . -B build -A Win32
 cmake --build build --config RelWithDebInfo
 ctest --test-dir build -C RelWithDebInfo --output-on-failure
-cmake --install build --config RelWithDebInfo --prefix releases/0.1.6-preview
+cmake --install build --config RelWithDebInfo --prefix releases/0.1.7-preview
+```
+
+Generate the native Controls override from the matching Steam installation. The builder reads the stock archives and writes the preview's `dropzone/gui/frontend.agui`.
+
+```powershell
+python tools/Build-NativeControls.py "<Just Cause 2 install directory>" releases/0.1.7-preview
 ```
