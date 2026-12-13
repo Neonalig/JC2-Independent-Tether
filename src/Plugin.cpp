@@ -27,6 +27,7 @@ using NativeAim = void(__thiscall*)(void*);
 using NativeCanFire = bool(__thiscall*)(void*, const void*);
 using NativeFire = void(__thiscall*)(void*, const void*);
 using NativeImpact = void(__thiscall*)(void*, void*, void*, void*);
+using NativeWorldImpact = void(__thiscall*)(void*, void*);
 using NativeUpdateFire = bool(__thiscall*)(void*, const void*, void*, float);
 using NativeEvent = bool(__thiscall*)(void*, const void*);
 using NativeInput = const void*(__thiscall*)(void*, unsigned);
@@ -47,10 +48,12 @@ void* nextAim;
 void* nextCanFire;
 void* nextFire;
 void* nextImpact;
+void* nextWorldImpact;
 void* nextFireUpdate;
 void* nextUpperBodyEvent;
 void* nextMovementEvent;
 void* nextAnimationEvent;
+void* nextWireTick;
 std::atomic<bool> releaseLogicReady{false};
 std::atomic<void*> grappleAction{nullptr};
 std::atomic<void*> wallShotAction{nullptr};
@@ -419,6 +422,60 @@ struct PlayerWire
 PlayerWire parkedAnchor{};
 void* parkedDevice{};
 
+struct WirePreview
+{
+    void* device{};
+    const void* wallWire{};
+    Point points[2]{};
+};
+
+SRWLOCK previewLock = SRWLOCK_INIT;
+WirePreview wirePreview{};
+
+void UpdateWirePreview(const jc2::Player& player)
+{
+    WirePreview next;
+    if (parkedAnchor.wire && parkedDevice == player.device && wallShotAction.load())
+    {
+        const auto* wire = static_cast<const jc2::Wire*>(parkedAnchor.wire);
+        if (wire->IsLivePair())
+        {
+            using EndpointPosition = Point*(__thiscall*)(const void*, Point*);
+            const auto position = reinterpret_cast<EndpointPosition>(Address(0x5eb3f0));
+            next.device = player.device;
+            next.wallWire = ActiveWire(player.device);
+            position(wire->endpointsBegin, &next.points[0]);
+            position(wire->endpointsBegin + jc2::kEndpointSize, &next.points[1]);
+        }
+    }
+    AcquireSRWLockExclusive(&previewLock);
+    wirePreview = next;
+    ReleaseSRWLockExclusive(&previewLock);
+}
+
+void __fastcall WireTick(void* wire, void*, float dt, void* bounds)
+{
+    using NativeWireTick = void(__thiscall*)(void*, float, void*);
+    reinterpret_cast<NativeWireTick>(nextWireTick)(wire, dt, bounds);
+    if (!wallShotAction.load() || !TryAcquireSRWLockShared(&previewLock))
+        return;
+    auto preview = wirePreview;
+    ReleaseSRWLockShared(&previewLock);
+    if (wire != preview.wallWire || !preview.device)
+        return;
+
+    struct LinePoints
+    {
+        void* allocator;
+        const Point* begin;
+        const Point* end;
+        const Point* capacity;
+    };
+    const LinePoints line{nullptr, preview.points, preview.points + 2, preview.points + 2};
+    using SubmitLine = void(__thiscall*)(void*, const LinePoints*, const void*);
+    reinterpret_cast<SubmitLine>(Address(0x7de2e0))(preview.device, &line, nullptr);
+}
+
 PlayerWire ReadPlayerWire(const void* device)
 {
     return {ActiveWire(device), Field<unsigned>(device, 0x0c), Field<float>(device, 0x20c)};
@@ -457,21 +514,46 @@ void __fastcall AnimationEvent(void* observer, void*, const void* event, const v
     const auto* observerBytes = static_cast<BYTE*>(observer);
     const auto wallAction = wallShotAction.load();
     using SameEvent = bool(__cdecl*)(const void*, const void*);
-    if (event && wallAction && owner == grappleOwner.load() &&
-        reinterpret_cast<SameEvent>(Address(0x4e5be0))(event, observerBytes + 0x924))
+    if (event && wallAction && owner == grappleOwner.load())
     {
+        const auto sameEvent = reinterpret_cast<SameEvent>(Address(0x4e5be0));
         const auto player = LocalPlayer();
         if (player.device && player.character == owner && IsWallGrip(owner))
         {
-            auto& grip = *reinterpret_cast<void**>(static_cast<BYTE*>(player.device) + 0x210);
-            auto& movement = *reinterpret_cast<unsigned*>(static_cast<BYTE*>(observer) + 0xa3c);
-            auto* saved = grip;
-            const auto movementMode = movement;
-            grip = nullptr;
-            native(observer, event, context);
-            grip = saved;
-            movement = movementMode;
-            return;
+            if (sameEvent(event, observerBytes + 0x924))
+            {
+                auto& grip = *reinterpret_cast<void**>(static_cast<BYTE*>(player.device) + 0x210);
+                auto& movement = *reinterpret_cast<unsigned*>(static_cast<BYTE*>(observer) + 0xa3c);
+                auto* saved = grip;
+                const auto movementMode = movement;
+                grip = nullptr;
+                native(observer, event, context);
+                grip = saved;
+                movement = movementMode;
+                return;
+            }
+            if (sameEvent(event, observerBytes + 0x928) && grappleAction.load() == wallAction &&
+                !deferredWire.load() && GetCurrentThreadId() ==
+                    static_cast<DWORD>(InterlockedCompareExchange(&gameThread, 0, 0)))
+            {
+                auto* device = static_cast<BYTE*>(player.device);
+                const auto wall = ReadPlayerWire(device);
+                auto& aimTarget = *reinterpret_cast<void**>(device + 0x214);
+                auto* savedTarget = aimTarget;
+                const auto targetFlags = device[8];
+                const auto* previousOwner = wallShotOwner;
+                wallShotOwner = owner;
+                aimTarget = nullptr;
+                SetPlayerWire(device, {});
+                native(observer, event, context);
+                SetPlayerWire(device, wall);
+                aimTarget = savedTarget;
+                device[8] = targetFlags;
+                wallShotOwner = previousOwner;
+                if (Field<const void*>(device, 0x12c))
+                    Log("Created the stock flight cable for the wall shot.\r\n");
+                return;
+            }
         }
     }
     native(observer, event, context);
@@ -836,7 +918,8 @@ void __fastcall Fire(void* action, void*, const void* characterReference)
     }
 }
 
-void __fastcall Impact(void* hook, void*, void* hit, void* object, void* contact)
+template <typename NativeContact>
+void ProcessHookContact(void* hook, const void* hit, const void* object, NativeContact nativeContact)
 {
     const auto player = LocalPlayer();
     const auto* owner = Field<const void*>(hook, 0xe4);
@@ -858,6 +941,8 @@ void __fastcall Impact(void* hook, void*, void* hit, void* object, void* contact
     const bool firstFromWall = controllerThread && grappleImpactDevice && firstAction == wallShotAction.load();
     const bool secondFromWall = controllerThread && expected && parkedDevice == player.device &&
                                 expected == parkedAnchor.wire;
+    if (local && expected && wallShotAction.load() && !controllerThread)
+        Log("The second wall-shot contact arrived off the player controller thread.\r\n");
     if (grappleImpactDevice || secondFromWall)
         localImpactRunning.store(true);
     PlayerWire wall;
@@ -865,9 +950,11 @@ void __fastcall Impact(void* hook, void*, void* hit, void* object, void* contact
     {
         wall = ReadPlayerWire(player.device);
         SetPlayerWire(player.device, secondFromWall ? parkedAnchor : PlayerWire{});
+        if (secondFromWall)
+            Log("Completing the stock second contact with the parked first anchor.\r\n");
     }
     const auto* before = local ? ActiveWire(player.device) : nullptr;
-    reinterpret_cast<NativeImpact>(nextImpact)(hook, hit, object, contact);
+    nativeContact();
     const auto after = local ? ReadPlayerWire(player.device) : PlayerWire{};
     if (firstFromWall || secondFromWall)
     {
@@ -915,6 +1002,20 @@ void __fastcall Impact(void* hook, void*, void* hit, void* object, void* contact
     grappleImpactDevice = previousDevice;
 }
 
+void __fastcall Impact(void* hook, void*, void* hit, void* object, void* contact)
+{
+    ProcessHookContact(hook, hit, object, [&] {
+        reinterpret_cast<NativeImpact>(nextImpact)(hook, hit, object, contact);
+    });
+}
+
+void __fastcall WorldImpact(void* hook, void*, void* hit)
+{
+    ProcessHookContact(hook, hit, nullptr, [&] {
+        reinterpret_cast<NativeWorldImpact>(nextWorldImpact)(hook, hit);
+    });
+}
+
 void AttachReleaseTiming(const void* owner)
 {
     if (InterlockedCompareExchange(&timingInstall, 0, 0) != 0)
@@ -952,6 +1053,8 @@ void __fastcall UpdateAim(void* controller, void*)
             {"Availability", 0xec3ae4, kCanFire, reinterpret_cast<void*>(&CanFire), &nextCanFire},
             {"Fire", 0xec3aec, kFire, reinterpret_cast<void*>(&Fire), &nextFire},
             {"Impact", 0xeba87c, kImpact, reinterpret_cast<void*>(&Impact), &nextImpact},
+            {"World impact", 0xeba878, 0xa3b0b0, reinterpret_cast<void*>(&WorldImpact), &nextWorldImpact},
+            {"Wire update", 0xeba9d4, 0x6a72e0, reinterpret_cast<void*>(&WireTick), &nextWireTick},
         };
         const bool ready = InstallCallbacks(callbacks, ARRAYSIZE(callbacks));
         InterlockedExchange(&gameplayInstall, ready ? 2 : -1);
@@ -984,6 +1087,8 @@ void __fastcall UpdateAim(void* controller, void*)
     }
     const WireScope scope(player, owner, ScopeKind::Aim);
     nativeAim(controller);
+    if (player.device && owner == player.character)
+        UpdateWirePreview(player);
 }
 
 
@@ -1036,7 +1141,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log("Independent Tether 0.1.16 preview: waiting for a live player controller.\r\n");
+    Log("Independent Tether 0.1.17 preview: waiting for a live player controller.\r\n");
     const HANDLE worker = CreateThread(nullptr, 0, WaitForPlayer, nullptr, 0, nullptr);
     if (worker)
         CloseHandle(worker);
