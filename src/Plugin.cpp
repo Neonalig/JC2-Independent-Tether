@@ -33,6 +33,7 @@ volatile LONG initialized;
 volatile LONG observed;
 volatile LONG gameplayInstall;
 volatile LONG gameThread;
+SRWLOCK wireLock = SRWLOCK_INIT;
 thread_local bool scoped;
 void* nextAim;
 void* nextCanFire;
@@ -42,8 +43,10 @@ void* nextImpact;
 enum Trace : LONG
 {
     UnreadablePlayer = 1 << 0,
-    OffThread = 1 << 1,
-    LocalImpact = 1 << 2
+    LocalAvailability = 1 << 1,
+    LocalFire = 1 << 2,
+    LocalImpact = 1 << 3,
+    Overlap = 1 << 4
 };
 
 BYTE* Address(std::uint32_t virtualAddress)
@@ -223,6 +226,25 @@ bool InstallCallbacks(const Callback* callbacks, std::size_t count)
 
 enum class ScopeKind { Aim, Availability, Fire, Impact };
 
+void TraceCallback(ScopeKind kind)
+{
+    if (kind == ScopeKind::Aim || !loggingEnabled)
+        return;
+
+    const Trace trace = kind == ScopeKind::Fire ? LocalFire :
+                        kind == ScopeKind::Impact ? LocalImpact : LocalAvailability;
+    if (InterlockedOr(&observed, trace) & trace)
+        return;
+
+    const char* name = kind == ScopeKind::Fire ? "Fire" :
+                       kind == ScopeKind::Impact ? "Impact" : "Availability";
+    char message[128];
+    std::snprintf(message, sizeof(message), "%s callback for Rico on thread %lu (controller %lu).\r\n",
+                  name, GetCurrentThreadId(),
+                  static_cast<DWORD>(InterlockedCompareExchange(&gameThread, 0, 0)));
+    Log(message);
+}
+
 jc2::WireList ReadWireList(const void* device)
 {
     __try
@@ -240,14 +262,18 @@ class WireScope
 public:
     WireScope(const jc2::Player& player, const void* owner, ScopeKind kind)
     {
-        if (!player.device || player.character != owner || scoped)
+        if (!player.device || player.character != owner)
             return;
-        if (GetCurrentThreadId() != static_cast<DWORD>(InterlockedCompareExchange(&gameThread, 0, 0)))
+        TraceCallback(kind);
+        if (scoped)
+            return;
+        if (!TryAcquireSRWLockExclusive(&wireLock))
         {
-            LogOnce(OffThread, "Grapple callback ran outside the player controller thread. Using native behavior.\r\n");
+            LogOnce(Overlap, "Player grapple callbacks overlapped. Keeping the existing wire scope.\r\n");
             return;
         }
 
+        // An impact can arrive while another native callback is waiting for the physics job.
         scoped = true;
         device = player.device;
         saved = jc2::PausePair(ReadWireList(device), Address(kWireVtable));
@@ -256,11 +282,8 @@ public:
             Log(saved.wire ? "Grapple pressed with a live tether.\r\n"
                            : "Grapple pressed with no live tether.\r\n");
         }
-        else if (kind == ScopeKind::Impact)
-        {
+        if (kind == ScopeKind::Impact)
             impact = true;
-            LogOnce(LocalImpact, "Entered the local player's grapple impact callback.\r\n");
-        }
     }
 
     ~WireScope()
@@ -282,6 +305,7 @@ public:
                 Log("The native wire changed before it could be restored.\r\n");
         }
         scoped = false;
+        ReleaseSRWLockExclusive(&wireLock);
     }
 
     WireScope(const WireScope&) = delete;
@@ -396,7 +420,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log("Independent Tether 0.1.4 preview: waiting for a live player controller.\r\n");
+    Log("Independent Tether 0.1.5 preview: waiting for a live player controller.\r\n");
     const HANDLE worker = CreateThread(nullptr, 0, WaitForPlayer, nullptr, 0, nullptr);
     if (worker)
         CloseHandle(worker);
