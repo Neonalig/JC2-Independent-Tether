@@ -1,9 +1,12 @@
 #include "PlayerLookup.h"
+#include "Retraction.h"
+#include "RetractionAudio.h"
 #include "WireList.h"
 
 #include <Windows.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cwchar>
@@ -21,6 +24,7 @@ constexpr std::uint32_t kAim = 0x5df870;
 constexpr std::uint32_t kCanFire = 0x660720;
 constexpr std::uint32_t kFire = 0x79dcb0;
 constexpr std::uint32_t kImpact = 0x63f150;
+constexpr unsigned kRetractTetherAction = 0x4f;
 constexpr unsigned kReleaseTetherAction = 0x50;
 
 using NativeAim = void(__thiscall*)(void*);
@@ -37,6 +41,7 @@ using NativeAnimationEvent = void(__thiscall*)(void*, const void*, const void*);
 BYTE* image;
 HANDLE logFile = INVALID_HANDLE_VALUE;
 bool loggingEnabled = true;
+bool retractionEnabled = true;
 volatile LONG initialized;
 volatile LONG observed;
 volatile LONG gameplayInstall;
@@ -134,6 +139,7 @@ void LoadSettings()
     const size_t capacity = ARRAYSIZE(path) - (filename - path);
     if (wcscpy_s(filename, capacity, L"JC2IndependentTether.ini") != 0)
         return;
+    retractionEnabled = GetPrivateProfileIntW(L"Tether", L"Retraction", 1, path) != 0;
     loggingEnabled = GetPrivateProfileIntW(L"Tether", L"Logging", 1, path) != 0;
     if (loggingEnabled && wcscpy_s(filename, capacity, L"JC2IndependentTether.log") == 0)
     {
@@ -453,8 +459,101 @@ void UpdateWirePreview(const jc2::Player& player)
     ReleaseSRWLockExclusive(&previewLock);
 }
 
+SRWLOCK retractionLock = SRWLOCK_INIT;
+const jc2::Wire* retractWire{};
+const std::byte* retractEndpoints{};
+jc2::Retraction retraction;
+bool retractionStarted{};
+std::atomic<float> retractSound{-1.0f};
+std::atomic<bool> retractSnap{false};
+
+float* NativeLengthLimit(void* module)
+{
+    const auto* data = Field<const void*>(module, 4);
+    if (!data || Field<const void*>(data) != Address(0xfae41c))
+        return nullptr;
+    const auto* commands = Field<const unsigned*>(data, 0x34);
+    auto* parameters = Field<float*>(data, 0x28);
+    // CGrapplingConstraintModule builds two pivots, a linear axis, then its length limit.
+    if (!commands || !parameters || Field<unsigned>(data, 0x38) < 6 ||
+        Field<unsigned>(data, 0x2c) < 4 ||
+        commands[0] != 1 || commands[1] != 2 || commands[2] != 5 ||
+        commands[3] != 0 || commands[4] != 0x10 || commands[5] != 0)
+        return nullptr;
+    return parameters + 13;
+}
+
+void UpdateRetraction(jc2::Wire* wire, float dt)
+{
+    if (wire != retractWire || wire->endpointsBegin != retractEndpoints ||
+        !wire->IsLivePair() || !(dt > 0))
+        return;
+    using EndpointPosition = Point*(__thiscall*)(const void*, Point*);
+    const auto position = reinterpret_cast<EndpointPosition>(Address(0x5eb3f0));
+    const auto* first = wire->endpointsBegin;
+    const auto* second = first + jc2::kEndpointSize;
+    Point a{}, b{};
+    position(first, &a);
+    position(second, &b);
+    const float x = a.x - b.x;
+    const float y = a.y - b.y;
+    const float z = a.z - b.z;
+    const float distance = std::sqrt(x * x + y * y + z * z);
+    if (!std::isfinite(distance))
+        return;
+    auto* module = Field<void*>(second, 0x28);
+    if (!module)
+        module = Field<void*>(first, 0x28);
+    auto* limit = module ? NativeLengthLimit(module) : nullptr;
+    const bool hasConstraint = limit && std::isfinite(*limit) && *limit > 0;
+    if (!retractionStarted)
+    {
+        retraction.Begin(distance);
+        retractionStarted = true;
+        if (loggingEnabled)
+        {
+            char message[150];
+            std::snprintf(message, sizeof(message), "Started retracting the completed tether at %.2f m (constraint limit %.2f m).\r\n",
+                          distance, hasConstraint ? *limit : 0);
+            Log(message);
+        }
+    }
+    const float shorter = retraction.Shorten(distance, hasConstraint ? *limit : distance,
+                                             std::min(dt, 0.05f), hasConstraint);
+    if (hasConstraint && shorter < *limit)
+    {
+        // The Havok solver reads one aligned scalar from the existing constraint.
+        LONG bits;
+        std::memcpy(&bits, &shorter, sizeof(bits));
+        InterlockedExchange(reinterpret_cast<volatile LONG*>(limit), bits);
+        std::memcpy(static_cast<BYTE*>(module) + 0x24, &shorter, sizeof(shorter));
+        if (const auto* constraint = Field<const void*>(module))
+        {
+            using ActivateBody = void(__thiscall*)(void*);
+            const auto activate = reinterpret_cast<ActivateBody>(Address(0xb78770));
+            if (auto* body = Field<void*>(constraint, 0x14))
+                activate(body);
+            if (auto* body = Field<void*>(constraint, 0x18))
+                activate(body);
+        }
+    }
+    const float strain = retraction.Strain();
+    retractSound.store(strain);
+    if (strain >= 1.0f)
+    {
+        InterlockedExchange(reinterpret_cast<volatile LONG*>(&wire->life), 0);
+        retractSnap.store(true);
+        Log("The tether snapped after retraction stalled.\r\n");
+    }
+}
+
 void __fastcall WireTick(void* wire, void*, float dt, void* bounds)
 {
+    if (retractionEnabled && TryAcquireSRWLockExclusive(&retractionLock))
+    {
+        UpdateRetraction(static_cast<jc2::Wire*>(wire), dt);
+        ReleaseSRWLockExclusive(&retractionLock);
+    }
     using NativeWireTick = void(__thiscall*)(void*, float, void*);
     reinterpret_cast<NativeWireTick>(nextWireTick)(wire, dt, bounds);
     if (!wallShotAction.load() || !TryAcquireSRWLockShared(&previewLock))
@@ -798,18 +897,47 @@ Callback EventCallback(const void* character, unsigned offset, void* replacement
     return {"Hook hit event", kPreferredBase + location, kPreferredBase + target, replacement, next};
 }
 
-bool ReleaseTetherPressed(const void* character)
+void* TetherInput(const void* character)
 {
     const auto* manager = Field<const void*>(Address(kPlayerManager));
     const auto* entry = manager ? Field<const void*>(manager, 0x3570) : nullptr;
     if (!entry || Field<const void*>(entry, 0x48) != character)
-        return false;
+        return nullptr;
     const auto* input = Field<const void*>(entry, 0x188);
     const auto* devices = Field<const void*>(Address(0x1196074));
     if (!input || !devices)
-        return false;
+        return nullptr;
     const auto context = Field<unsigned>(devices, 0x164);
-    return context != 2 && context != 3 && InputPhase(Field<void*>(input, 4), kReleaseTetherAction) == 2;
+    return context != 2 && context != 3 ? Field<void*>(input, 4) : nullptr;
+}
+
+void SelectRetraction(const jc2::Player& player, bool held)
+{
+    const jc2::Wire* wire = nullptr;
+    const std::byte* endpoints = nullptr;
+    if (held && TryAcquireSRWLockExclusive(&wireLock))
+    {
+        const auto* node = jc2::FindLivePair(ReadWireList(player.device), Address(kWireVtable));
+        if (node && node->wire != ActiveWire(player.device))
+        {
+            wire = node->wire;
+            endpoints = wire->endpointsBegin;
+        }
+        ReleaseSRWLockExclusive(&wireLock);
+    }
+    else if (held)
+        return;
+
+    if (!TryAcquireSRWLockExclusive(&retractionLock))
+        return;
+    if (wire != retractWire || endpoints != retractEndpoints)
+    {
+        retractWire = wire;
+        retractEndpoints = endpoints;
+        retractionStarted = false;
+        retractSound.store(-1.0f);
+    }
+    ReleaseSRWLockExclusive(&retractionLock);
 }
 
 bool HaveSecondAnchor(void* device, const jc2::Wire* wire)
@@ -1136,8 +1264,17 @@ void __fastcall UpdateAim(void* controller, void*)
             (!wallShotAction.load() && parkedAnchor.wire != dualShotWire.load() &&
              parkedAnchor.wire != replayWire.load() && parkedAnchor.wire != deferredWire.load())))
             DestroyParkedAnchor();
-        if (ReleaseTetherPressed(owner))
+        auto* input = TetherInput(owner);
+        const bool detachPressed = InputPhase(input, kReleaseTetherAction) == 2;
+        if (detachPressed)
             pendingRelease.store(player.device);
+        if (retractionEnabled && GetCurrentThreadId() ==
+            static_cast<DWORD>(InterlockedCompareExchange(&gameThread, 0, 0)))
+        {
+            const auto phase = InputPhase(input, kRetractTetherAction);
+            SelectRetraction(player, !detachPressed && (phase == 2 || phase == 3));
+            jc2::PlayRetractionAudio(retractSound.load(), retractSnap.exchange(false));
+        }
         if (pendingRelease.load() && !scoped && TryAcquireSRWLockExclusive(&wireLock))
         {
             if (pendingRelease.exchange(nullptr) == player.device &&
@@ -1202,7 +1339,8 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log("Independent Tether 0.1.21 preview: waiting for a live player controller.\r\n");
+    Log("Independent Tether 2.0.0 preview: waiting for a live player controller.\r\n");
+    Log(retractionEnabled ? "Tether retraction is enabled.\r\n" : "Tether retraction is disabled in the INI.\r\n");
     const HANDLE worker = CreateThread(nullptr, 0, WaitForPlayer, nullptr, 0, nullptr);
     if (worker)
         CloseHandle(worker);

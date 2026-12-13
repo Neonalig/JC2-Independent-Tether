@@ -7,7 +7,11 @@
 
 # Controls
 
-**Release Tether** defaults to **V** in the stock keyboard map. You can rebind it directly below **Grappling Hook** in **Settings > Controls > Key Mapping > General**. It releases the completed tether while Rico keeps his player grapple.
+**Release Tether** defaults to **V** in the stock keyboard map. It releases the completed tether while Rico keeps his player grapple.
+
+**Retract Tether** defaults to **B**. Hold it to shorten the tether from both ends. If one end is fixed, the free end moves toward it. A stalled tether strains and snaps if you keep holding. Rebind both tether actions below **Grappling Hook** in **Settings > Controls > Key Mapping > General**.
+
+Set `Retraction=0` under `[Tether]` in `JC2IndependentTether.ini` and restart the game to disable retraction.
 
 # Playtest
 
@@ -20,7 +24,11 @@ Load the same save from the main menu. Check that the log reports gameplay callb
 5. With a tether active, grapple to a building and hang there. Hold Grapple at a vehicle. Check that the new cable attaches to the vehicle and Rico stays on the wall. Aim at a second vehicle or a world surface and release. Check that the new pair starts at the first vehicle, replaces the old tether, and leaves Rico on the building.
 6. While hanging on the building with a tether active, tap Grapple at a car. Check that Rico leaves the wall and reels toward the car without snapping to it. Repeat by holding Grapple on the car and releasing into empty sky. The tether should stay connected in both cases.
 7. Press Release Tether once while grounded and again while hanging from a building. Check that the completed tether drops and Rico stays attached to the building.
-8. Change the Release Tether bind in Key Mapping and check that the game remembers it after a restart.
+8. Change both tether binds in Key Mapping and check that the game remembers them after a restart.
+9. Tether two free vehicles and hold Retract Tether. Both vehicles should move inward. Release the key midway and check that the tether stops shortening.
+10. Tether a vehicle to a wall and retract while hanging from a building. The vehicle should move toward the wall and Rico should stay attached to the building.
+11. Retract a tether between two fixed or jammed anchors. Listen for the motor to speed up before the tether snaps.
+12. Restart with `Retraction=0` and check that Retract Tether has no effect.
 
 Set `Logging=0` under `[Tether]` in the INI to disable logging on the next launch. The preview enables logging by default and rewrites `JC2IndependentTether.log` each launch. Copy the log before restarting if a check fails.
 

@@ -68,10 +68,10 @@ inline bool AccessFault(DWORD code)
     return code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_IN_PAGE_ERROR;
 }
 
-inline PausedWire PausePair(WireList list, const void* wireVtable)
+inline WireNode* FindLivePair(WireList list, const void* wireVtable)
 {
     if (!list.sentinel || list.count == 0 || list.count > kMaxWireNodes)
-        return {};
+        return nullptr;
 
     __try
     {
@@ -80,18 +80,30 @@ inline PausedWire PausePair(WireList list, const void* wireVtable)
         for (unsigned index = 0; index < list.count; ++index)
         {
             if (!node || node == list.sentinel || !node->wire || node->wire->vtable != wireVtable)
-                return {};
+                return nullptr;
             if (node->wire->IsLivePair())
             {
                 if (live)
-                    return {};
+                    return nullptr;
                 live = node;
             }
             node = node->previous;
         }
-        if (node != list.sentinel || !live)
-            return {};
+        return node == list.sentinel ? live : nullptr;
+    }
+    __except (AccessFault(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+    {
+        return nullptr;
+    }
+}
 
+inline PausedWire PausePair(WireList list, const void* wireVtable)
+{
+    __try
+    {
+        auto* live = FindLivePair(list, wireVtable);
+        if (!live)
+            return {};
         auto* wire = live->wire;
         const float life = wire->life;
         if (!(life > 0))

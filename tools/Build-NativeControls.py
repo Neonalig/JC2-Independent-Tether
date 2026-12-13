@@ -1,4 +1,4 @@
-"""Build the native Release Tether row from the local JC2 frontend bundle."""
+"""Build the native tether controls from the local JC2 frontend bundle."""
 
 import argparse
 from contextlib import contextmanager
@@ -21,9 +21,10 @@ FRONTEND_SHA256 = "475e57d0bce9477c5057b5891856515a438e4a3ed6617a51fb0b531dba3bc
 FRONTEND_SCRIPT = 0x4B135
 ROW_START = 3871
 ROW_INDEX = 6
-ROW_LABEL = b"Release Tether"
-ROW_ACTION = b"DETACH_GRAPPLE"
-DEFAULT_KEY = b"V"
+TETHER_CONTROLS = (
+    (b"Release Tether", b"DETACH_GRAPPLE", b"V", 0x5A99F29E),
+    (b"Retract Tether", b"DEC_GRAPPLE_DISTANCE", b"B", 0x5A99F29F),
+)
 LUA_HEADER = bytes.fromhex("1b 4c 75 61 50 01 04 04 04 06 08 09 09 04 3b af ef 4b")
 
 LOADK, GETTABLE, SETTABLE = 1, 6, 9
@@ -224,18 +225,19 @@ def abc(opcode, register, operand_b, operand_c):
 
 def row_instructions(constants, version):
     window = constants.index(20.0) + RK_CONSTANT
-    row = constants.index(float(ROW_INDEX)) + RK_CONSTANT
     code = []
     target = version.row_register
     value_reg = version.value_register
-    for table, value in ((b"line_org_txt", ROW_LABEL), (b"keymap_action", ROW_ACTION)):
-        code.extend((
-            abx(LOADK, target, constants.index(table)),
-            abc(GETTABLE, target, 1, target),
-            abc(GETTABLE, target, target, window),
-            abx(LOADK, value_reg, constants.index(value)),
-            abc(SETTABLE, target, row, value_reg),
-        ))
+    for index, (label, action, _, _) in enumerate(TETHER_CONTROLS, ROW_INDEX):
+        row = constants.index(float(index)) + RK_CONSTANT
+        for table, value in ((b"line_org_txt", label), (b"keymap_action", action)):
+            code.extend((
+                abx(LOADK, target, constants.index(table)),
+                abc(GETTABLE, target, 1, target),
+                abc(GETTABLE, target, target, window),
+                abx(LOADK, value_reg, constants.index(value)),
+                abc(SETTABLE, target, row, value_reg),
+            ))
     return code
 
 
@@ -260,7 +262,7 @@ def remap_rows(setup, version):
     action_writes = range(version.row_start - 31, version.row_start, 5)
     for row, positions in enumerate(zip(version.label_writes, action_writes), ROW_INDEX):
         old_index = setup.constants.index(float(row)) + RK_CONSTANT
-        new_index = setup.constants.index(float(row + 1)) + RK_CONSTANT
+        new_index = setup.constants.index(float(row + len(TETHER_CONTROLS))) + RK_CONSTANT
         for pc in positions:
             check(code[pc] == abc(SETTABLE, target, old_index, value_reg), "unexpected General Controls row assignment")
             code[pc] = abc(SETTABLE, target, new_index, value_reg)
@@ -288,9 +290,10 @@ def patch_frontend(data, version=LEGACY_FRONTEND):
           setup.code[position + 2] == abx(LOADK, value_reg, setup.constants.index(b"line_org_txt")),
           "unexpected General Controls bytecode")
 
-    constants = setup.constants + [ROW_LABEL, ROW_ACTION]
+    labels_and_actions = [value for control in TETHER_CONTROLS for value in control[:2]]
+    constants = setup.constants + labels_and_actions
     code = insert_instructions(remap_rows(setup, version), position, row_instructions(constants, version))
-    setup_patch = replace_prototype(data, setup, (lua_string(ROW_LABEL), lua_string(ROW_ACTION)),
+    setup_patch = replace_prototype(data, setup, [lua_string(value) for value in labels_and_actions],
                                     code, data[setup.stack_offset])
     result = bytearray(data[:setup.stack_offset] + setup_patch + data[setup.end:])
     increase = len(result) - len(data)
@@ -334,14 +337,14 @@ def verify_frontend(data, version=LEGACY_FRONTEND, stock_setup=None, stock_rende
     row = row_instructions(setup.constants, version)
     pos = version.row_start
     check(root.end == version.script + script_size, "patched Lua chunk length does not match")
-    check(setup.code[pos:pos + len(row)] == row, "native release row was not inserted")
+    check(setup.code[pos:pos + len(row)] == row, "native tether rows were not inserted")
     check(setup.code[pos - 37] == abx(LOADK, version.value_register, setup.constants.index(b"FIRE_GRAPPLE")),
           "native Grappling Hook row changed")
-    pda_index = setup.constants.index(13.0) + RK_CONSTANT
+    pda_index = setup.constants.index(12.0 + len(TETHER_CONTROLS)) + RK_CONSTANT
     check(setup.code[pos - 1] == abc(SETTABLE, version.row_register, pda_index, version.value_register),
           "native PDA row was not retained")
     if stock_setup:
-        check(setup.constants == stock_setup.constants + [ROW_LABEL, ROW_ACTION],
+        check(setup.constants == stock_setup.constants + [value for control in TETHER_CONTROLS for value in control[:2]],
               "existing General Controls constants changed")
         check(setup.code == insert_instructions(remap_rows(stock_setup, version), pos, row),
               "unexpected General Controls bytecode change")
@@ -412,27 +415,33 @@ def patch_keyboard_map(data):
     key_property = bytes.fromhex("0c f0 35 79 03")
     action_property = bytes.fromhex("d3 cc 13 86 03")
     record_header = bytes.fromhex("01 05 00 02 00")
-    record_id = 0x5A99F29E
+    pending = {record_id: (key, action) for _, action, key, record_id in TETHER_CONTROLS}
+    keys = {key for key, _ in pending.values()}
+    actions = {action for _, action in pending.values()}
     count = struct.unpack_from("<H", data, 12)[0]
     cursor = 14
-    insert_at = None
+    records = {}
     for _ in range(count):
         entry_id = u32(data, cursor)
-        check(entry_id != record_id and data[cursor + 4:cursor + 14] == record_header + key_property,
+        check(entry_id not in records and entry_id not in pending and
+              data[cursor + 4:cursor + 14] == record_header + key_property,
               "unexpected keyboard map record")
-        if entry_id > record_id and insert_at is None:
-            insert_at = cursor
         key_size = struct.unpack_from("<H", data, cursor + 14)[0]
         key_start = cursor + 16
         action_header = key_start + key_size
-        check(data[key_start:action_header] != DEFAULT_KEY, "default Release Tether key is already mapped")
+        check(data[key_start:action_header] not in keys, "default tether key is already mapped")
         check(data[action_header:action_header + 5] == action_property, "invalid keyboard map action")
         action_size = struct.unpack_from("<H", data, action_header + 5)[0]
-        cursor = action_header + 7 + action_size
-    check(cursor == len(data) and insert_at is not None, "invalid keyboard map record count")
-    record = pack_int(record_id) + record_header + key_property + struct.pack("<H", len(DEFAULT_KEY)) + DEFAULT_KEY
-    record += action_property + struct.pack("<H", len(ROW_ACTION)) + ROW_ACTION
-    return data[:12] + struct.pack("<H", count + 1) + data[14:insert_at] + record + data[insert_at:]
+        end = action_header + 7 + action_size
+        check(data[action_header + 7:end] not in actions, "tether action already has a default")
+        records[entry_id] = data[cursor:end]
+        cursor = end
+    check(cursor == len(data) and list(records) == sorted(records), "invalid keyboard map records")
+    for entry_id, (key, action) in pending.items():
+        records[entry_id] = (pack_int(entry_id) + record_header + key_property +
+                             struct.pack("<H", len(key)) + key + action_property +
+                             struct.pack("<H", len(action)) + action)
+    return data[:12] + struct.pack("<H", len(records)) + b"".join(records[key] for key in sorted(records))
 
 
 def stage_live_frontend(game, stage, probe):
@@ -440,11 +449,11 @@ def stage_live_frontend(game, stage, probe):
     stock = read_asset(archive, "pc4", FRONTEND_COMPRESSED_HASH)
     frontend = stage / "dropzone" / "gui" / "frontend.blz"
     stage_asset(frontend, patch_live_frontend(stock, probe=probe))
-    print(f"Verified native Controls {'label probe' if probe else 'Release Tether row'} in {frontend}")
+    print(f"Verified native Controls {'label probe' if probe else 'tether control rows'} in {frontend}")
     if not probe:
         keyboard = stage / "dropzone" / "Settings" / "keymap_keyboard.bin"
         stage_asset(keyboard, patch_keyboard_map(read_asset(archive, "pc0", KEYBOARD_MAP_HASH)))
-        print(f"Verified the Release Tether default in {keyboard}")
+        print(f"Verified the tether defaults in {keyboard}")
 
 
 @contextmanager
