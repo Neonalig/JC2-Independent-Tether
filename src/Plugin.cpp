@@ -34,6 +34,10 @@ volatile LONG observed;
 volatile LONG gameplayInstall;
 volatile LONG gameThread;
 thread_local bool scoped;
+void* nextAim;
+void* nextCanFire;
+void* nextFire;
+void* nextImpact;
 
 enum Trace : LONG
 {
@@ -109,10 +113,32 @@ jc2::Player LocalPlayer()
 
 struct Callback
 {
+    const char* name;
     std::uint32_t slot;
     std::uint32_t original;
     void* replacement;
+    void** next;
 };
+
+bool IsConfiguratorCallback(const void* target)
+{
+    MEMORY_BASIC_INFORMATION code{};
+    const auto configurator = GetModuleHandleW(L"JC2AdvancedConfiguratorCore.dll");
+    if (!target || !configurator || !VirtualQuery(target, &code, sizeof(code)) ||
+        code.AllocationBase != configurator || code.State != MEM_COMMIT)
+        return false;
+
+    return code.Protect == PAGE_EXECUTE || code.Protect == PAGE_EXECUTE_READ ||
+           code.Protect == PAGE_EXECUTE_READWRITE || code.Protect == PAGE_EXECUTE_WRITECOPY;
+}
+
+void LogCallback(const Callback& entry, const char* message, const void* target, DWORD detail)
+{
+    char line[160];
+    std::snprintf(line, sizeof(line), "%s callback at %08lX: %s (target %p, detail %lu).\r\n",
+                  entry.name, static_cast<unsigned long>(entry.slot), message, target, detail);
+    Log(line);
+}
 
 bool InstallCallbacks(const Callback* callbacks, std::size_t count)
 {
@@ -127,12 +153,27 @@ bool InstallCallbacks(const Callback* callbacks, std::size_t count)
         const auto& entry = callbacks[opened];
         auto* slot = Address(entry.slot);
         MEMORY_BASIC_INFORMATION region{};
-        if (Field<const void*>(slot) != Address(entry.original) ||
-            !VirtualQuery(slot, &region, sizeof(region)) ||
-            region.AllocationBase != image || region.Type != MEM_IMAGE ||
-            (region.Protect != PAGE_READONLY && region.Protect != PAGE_READWRITE) ||
-            !VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &protections[opened]))
+        if (!VirtualQuery(slot, &region, sizeof(region)) || region.AllocationBase != image ||
+            region.Type != MEM_IMAGE || region.State != MEM_COMMIT ||
+            (region.Protect != PAGE_READONLY && region.Protect != PAGE_READWRITE &&
+             region.Protect != PAGE_WRITECOPY))
+        {
+            LogCallback(entry, "expected a non-executable image page", nullptr, region.Protect);
             break;
+        }
+
+        auto* target = Field<void*>(slot);
+        if (target != Address(entry.original) && !IsConfiguratorCallback(target))
+        {
+            LogCallback(entry, "unrecognized callback", target, 0);
+            break;
+        }
+        if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &protections[opened]))
+        {
+            LogCallback(entry, "could not open slot for writing", target, GetLastError());
+            break;
+        }
+        *entry.next = target;
     }
 
     std::size_t installed = 0;
@@ -142,9 +183,12 @@ bool InstallCallbacks(const Callback* callbacks, std::size_t count)
         {
             const auto& entry = callbacks[installed];
             auto* slot = reinterpret_cast<void* volatile*>(Address(entry.slot));
-            if (InterlockedCompareExchangePointer(slot, entry.replacement, Address(entry.original)) !=
-                Address(entry.original))
+            auto* previous = InterlockedCompareExchangePointer(slot, entry.replacement, *entry.next);
+            if (previous != *entry.next)
+            {
+                LogCallback(entry, "slot changed during installation", previous, 0);
                 break;
+            }
         }
     }
 
@@ -155,7 +199,7 @@ bool InstallCallbacks(const Callback* callbacks, std::size_t count)
         {
             const auto& entry = callbacks[--installed];
             auto* slot = reinterpret_cast<void* volatile*>(Address(entry.slot));
-            InterlockedCompareExchangePointer(slot, Address(entry.original), entry.replacement);
+            InterlockedCompareExchangePointer(slot, *entry.next, entry.replacement);
         }
     }
 
@@ -164,6 +208,15 @@ bool InstallCallbacks(const Callback* callbacks, std::size_t count)
         --opened;
         DWORD ignored;
         VirtualProtect(Address(callbacks[opened].slot), sizeof(void*), protections[opened], &ignored);
+    }
+    if (ready)
+    {
+        for (std::size_t index = 0; index < count; ++index)
+        {
+            const auto& entry = callbacks[index];
+            if (*entry.next != Address(entry.original))
+                LogCallback(entry, "chained Advanced Configurator", *entry.next, 0);
+        }
     }
     return ready;
 }
@@ -248,25 +301,25 @@ const void* CharacterFromInterface(const void* interface)
 bool __fastcall CanFire(void* action, void*, const void* characterInterface)
 {
     const WireScope scope(LocalPlayer(), CharacterFromInterface(characterInterface), ScopeKind::Availability);
-    return reinterpret_cast<NativeCanFire>(Address(kCanFire))(action, characterInterface);
+    return reinterpret_cast<NativeCanFire>(nextCanFire)(action, characterInterface);
 }
 
 void __fastcall Fire(void* action, void*, const void* characterReference)
 {
     const WireScope scope(LocalPlayer(), CharacterFromInterface(Field<const void*>(characterReference)),
                           ScopeKind::Fire);
-    reinterpret_cast<NativeFire>(Address(kFire))(action, characterReference);
+    reinterpret_cast<NativeFire>(nextFire)(action, characterReference);
 }
 
 void __fastcall Impact(void* hook, void*, void* hit, void* object, void* contact)
 {
     const WireScope scope(LocalPlayer(), Field<const void*>(hook, 0xe4), ScopeKind::Impact);
-    reinterpret_cast<NativeImpact>(Address(kImpact))(hook, hit, object, contact);
+    reinterpret_cast<NativeImpact>(nextImpact)(hook, hit, object, contact);
 }
 
 void __fastcall UpdateAim(void* controller, void*)
 {
-    const auto nativeAim = reinterpret_cast<NativeAim>(Address(kAim));
+    const auto nativeAim = reinterpret_cast<NativeAim>(nextAim);
     const auto player = LocalPlayer();
     const auto* owner = Field<const void*>(controller, 0x40);
     if (player.device && owner == player.character &&
@@ -274,9 +327,9 @@ void __fastcall UpdateAim(void* controller, void*)
     {
         InterlockedExchange(&gameThread, static_cast<LONG>(GetCurrentThreadId()));
         const Callback callbacks[]{
-            {0xec3ae4, kCanFire, reinterpret_cast<void*>(&CanFire)},
-            {0xec3aec, kFire, reinterpret_cast<void*>(&Fire)},
-            {0xeba87c, kImpact, reinterpret_cast<void*>(&Impact)},
+            {"Availability", 0xec3ae4, kCanFire, reinterpret_cast<void*>(&CanFire), &nextCanFire},
+            {"Fire", 0xec3aec, kFire, reinterpret_cast<void*>(&Fire), &nextFire},
+            {"Impact", 0xeba87c, kImpact, reinterpret_cast<void*>(&Impact), &nextImpact},
         };
         const bool ready = InstallCallbacks(callbacks, ARRAYSIZE(callbacks));
         InterlockedExchange(&gameplayInstall, ready ? 2 : -1);
@@ -322,7 +375,7 @@ DWORD WINAPI WaitForPlayer(void*)
         Sleep(50);
     }
 
-    const Callback aim{0xe4cd68, kAim, reinterpret_cast<void*>(&UpdateAim)};
+    const Callback aim{"Aim", 0xe4cd68, kAim, reinterpret_cast<void*>(&UpdateAim), &nextAim};
     Log(InstallCallbacks(&aim, 1)
         ? "Live player found. Waiting for the native player controller update.\r\n"
         : "Independent Tether: player controller callback slot is unavailable.\r\n");
@@ -343,7 +396,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log("Independent Tether 0.1.3 preview: waiting for a live player controller.\r\n");
+    Log("Independent Tether 0.1.4 preview: waiting for a live player controller.\r\n");
     const HANDLE worker = CreateThread(nullptr, 0, WaitForPlayer, nullptr, 0, nullptr);
     if (worker)
         CloseHandle(worker);

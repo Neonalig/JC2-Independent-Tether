@@ -20,5 +20,5 @@ On first run, review the license in `ProcDump.log`. If you agree, run `& .\build
 cmake -S . -B build -A Win32
 cmake --build build --config RelWithDebInfo
 ctest --test-dir build -C RelWithDebInfo --output-on-failure
-cmake --install build --config RelWithDebInfo --prefix releases/0.1.3-preview
+cmake --install build --config RelWithDebInfo --prefix releases/0.1.4-preview
 ```
