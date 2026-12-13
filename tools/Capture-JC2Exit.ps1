@@ -1,7 +1,4 @@
-param(
-    [string]$ProcDump,
-    [switch]$AcceptEula
-)
+param([string]$ProcDump)
 
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
@@ -28,10 +25,7 @@ Write-Host 'Load the save after ProcDump reports that it is monitoring JustCause
 $start = [System.Diagnostics.ProcessStartInfo]::new($ProcDump)
 $start.UseShellExecute = $false
 $start.RedirectStandardOutput = $true
-if ($AcceptEula) {
-    $start.ArgumentList.Add('-accepteula')
-}
-foreach ($argument in '-mm', '-e', '-t', '-n', '2', $game[0].Id, $capture) {
+foreach ($argument in '-mm', '-e', '-t', '-n', '1', $game[0].Id, $capture) {
     $start.ArgumentList.Add([string]$argument)
 }
 
@@ -55,9 +49,14 @@ foreach ($filename in 'JC2IndependentTether.log', 'JC2AdvancedConfigurator.log')
         Copy-Item -LiteralPath $log -Destination $capture
     }
 }
-if ($captureExitCode -ne 0) {
-    if (Select-String -LiteralPath $captureLog -Pattern 'must accept EULA to continue' -Quiet) {
-        throw 'ProcDump requires one-time license acceptance. Review the terms in ProcDump.log, then rerun Capture-JC2Exit.ps1 -AcceptEula if you agree.'
-    }
-    throw "ProcDump exited with code $captureExitCode. See ProcDump.log in $capture."
+$dump = Get-ChildItem -LiteralPath $capture -File -Filter '*.dmp' |
+    Where-Object Length -GT 0 | Select-Object -First 1
+if ($dump -and ($captureExitCode -eq 0 -or
+        (Select-String -LiteralPath $captureLog -Pattern 'Dump \d+ complete:' -Quiet))) {
+    Write-Host "Saved dump $($dump.FullName)"
+    return
 }
+if (Select-String -LiteralPath $captureLog -Pattern 'must accept EULA to continue' -Quiet) {
+    throw "Review the terms in $captureLog. If you agree, run & '$ProcDump' -accepteula -? once, then retry the capture."
+}
+throw "ProcDump exited with code $captureExitCode before completing a dump. See $captureLog."

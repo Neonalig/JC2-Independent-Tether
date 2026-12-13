@@ -12,7 +12,7 @@ Start JC2 to the main menu, then run `tools/Capture-JC2Exit.ps1`. Load the save 
 
 The script uses Microsoft Sysinternals ProcDump from `build/tools/ProcDump/` or PATH. To use another copy, pass `-ProcDump <path-to-procdump.exe>`.
 
-On first run, review the license in `ProcDump.log`. If you agree, rerun `tools/Capture-JC2Exit.ps1 -AcceptEula` to accept the terms and start the capture.
+On first run, review the license in `ProcDump.log`. If you agree, run `& .\build\tools\ProcDump\procdump.exe -accepteula -?` from the project root, then retry the capture.
 
 ## Build
 
