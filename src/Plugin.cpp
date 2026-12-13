@@ -1503,7 +1503,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log("Independent Tether 2.0.2 preview: waiting for a live player controller.\r\n");
+    Log("Independent Tether 2.0.3 preview: waiting for a live player controller.\r\n");
     const std::uint32_t keyLabelCalls[]{0xa3739f};
     if (!RedirectCalls(keyLabelCalls, 0x621080, reinterpret_cast<const void*>(&RetractKeyLabel)))
         Log("The Controls default binding hook was unavailable.\r\n");
