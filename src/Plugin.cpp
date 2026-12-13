@@ -46,7 +46,7 @@ void* nextCanFire;
 void* nextFire;
 void* nextImpact;
 void* nextFireUpdate;
-void* nextHookEvent;
+void* nextUpperBodyEvent;
 void* nextMovementEvent;
 std::atomic<bool> releaseLogicReady{false};
 std::atomic<void*> grappleAction{nullptr};
@@ -58,6 +58,7 @@ std::atomic<void*> pendingRelease{nullptr};
 std::atomic<bool> localImpactRunning{false};
 thread_local void* grappleImpactDevice;
 thread_local const void* landedWire;
+thread_local bool checkingDualEvent;
 
 enum FireMode : unsigned
 {
@@ -370,7 +371,6 @@ void ReplayHookHit(const jc2::Player& player)
         using Dispatch = bool(__thiscall*)(const void*, const void*, unsigned);
         using InWallState = bool(__thiscall*)(const void*);
         const auto dispatch = reinterpret_cast<Dispatch>(Address(0x73f7f0));
-        dispatch(player.character, Address(0x11968a8), 2);
         if (auto* state = Field<BYTE*>(player.character, 0xa34))
             state[0x2b4] = reinterpret_cast<InWallState>(Address(0x7ebc20))(player.character);
         dispatch(player.character, Address(0x1196b7c), 0);
@@ -380,8 +380,7 @@ void ReplayHookHit(const jc2::Player& player)
 
 bool DispatchHookEvent(void* layer, const void* event, void* next)
 {
-    if (grappleImpactDevice && grappleAction.load() &&
-        (event == Address(0x11968a8) || event == Address(0x1196b7c)))
+    if (grappleImpactDevice && grappleAction.load() && event == Address(0x1196b7c))
     {
         if (const auto* wire = ActiveWire(grappleImpactDevice))
         {
@@ -389,12 +388,16 @@ bool DispatchHookEvent(void* layer, const void* event, void* next)
             return true;
         }
     }
-    return reinterpret_cast<NativeEvent>(next)(layer, event);
+    const bool handled = reinterpret_cast<NativeEvent>(next)(layer, event);
+    if (checkingDualEvent && event == Address(0x119652c))
+        Log(handled ? "The upper-body layer accepted the stock dual grapple.\r\n"
+                    : "The upper-body layer rejected the stock dual grapple.\r\n");
+    return handled;
 }
 
-bool __fastcall HookEvent(void* layer, void*, const void* event)
+bool __fastcall UpperBodyEvent(void* layer, void*, const void* event)
 {
-    return DispatchHookEvent(layer, event, nextHookEvent);
+    return DispatchHookEvent(layer, event, nextUpperBodyEvent);
 }
 
 bool __fastcall MovementEvent(void* layer, void*, const void* event)
@@ -493,8 +496,11 @@ bool __fastcall UpdateFire(void* action, void*, const void* reference, void* inp
 
     if (!cancelled && mode == AimSecond && HaveSecondAnchor(player.device))
     {
+        // The stock dual action needs the upper-body hook-hit transition.
         Log("Grapple released with a second anchor. Running the stock dual-hook action.\r\n");
+        checkingDualEvent = true;
         const bool finished = native(action, reference, input, dt);
+        checkingDualEvent = false;
         if (!finished)
             return false;
         grappleAction.store(nullptr);
@@ -572,8 +578,8 @@ void AttachReleaseTiming(const void* owner)
         return;
     const Callback callbacks[]{
         {"Fire update", 0xec3af0, 0x61d6b0, reinterpret_cast<void*>(&UpdateFire), &nextFireUpdate},
-        EventCallback(owner, 0x49c, reinterpret_cast<void*>(&HookEvent), &nextHookEvent),
         EventCallback(owner, 0x48c, reinterpret_cast<void*>(&MovementEvent), &nextMovementEvent),
+        EventCallback(owner, 0x49c, reinterpret_cast<void*>(&UpperBodyEvent), &nextUpperBodyEvent),
     };
     if (!callbacks[1].slot || !callbacks[2].slot)
     {
@@ -682,7 +688,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log("Independent Tether 0.1.10 preview: waiting for a live player controller.\r\n");
+    Log("Independent Tether 0.1.11 preview: waiting for a live player controller.\r\n");
     const HANDLE worker = CreateThread(nullptr, 0, WaitForPlayer, nullptr, 0, nullptr);
     if (worker)
         CloseHandle(worker);

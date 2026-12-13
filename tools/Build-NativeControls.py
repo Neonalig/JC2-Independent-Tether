@@ -14,6 +14,8 @@ import zlib
 FRONTEND_BUNDLE_HASH = 0x3128A725
 FRONTEND_LOOSE_HASH = 0x615A19FA
 FRONTEND_COMPRESSED_HASH = 0x16B032E9
+KEYBOARD_MAP_HASH = 0xD88B3CDA
+KEYBOARD_MAP_SHA256 = "3d002d450182c345ee5e2be4bdcb0abe943449e1b8dbf17fb23212e9cd35a0a4"
 FRONTEND_BUNDLE_SHA256 = "27ed9542be9c6365f9872b693a6b1bac148ae379cdb02899a24d71d71c86ae1f"
 FRONTEND_SHA256 = "475e57d0bce9477c5057b5891856515a438e4a3ed6617a51fb0b531dba3bc7b0"
 FRONTEND_SCRIPT = 0x4B135
@@ -21,10 +23,10 @@ ROW_START = 3871
 ROW_INDEX = 6
 ROW_LABEL = b"Release Tether"
 ROW_ACTION = b"DETACH_GRAPPLE"
-ROW_SPACING = 38.2
+DEFAULT_KEY = b"V"
 LUA_HEADER = bytes.fromhex("1b 4c 75 61 50 01 04 04 04 06 08 09 09 04 3b af ef 4b")
 
-LOADK, GETTABLE, SETTABLE, MUL, JMP, EQ = 1, 6, 9, 14, 20, 21
+LOADK, GETTABLE, SETTABLE = 1, 6, 9
 RELATIVE_BRANCHES = {20, 28, 30}  # JMP, FORLOOP, TFORPREP in Lua 5.0
 BX_MASK = 0x3FFFF
 JUMP_BIAS = BX_MASK // 2
@@ -46,7 +48,6 @@ class FrontendVersion:
     label_value: int
     label_argument: int
     label_writes: tuple
-    multiply_positions: tuple
 
     @property
     def value_register(self):
@@ -54,10 +55,10 @@ class FrontendVersion:
 
 
 LEGACY_FRONTEND = FrontendVersion(FRONTEND_SHA256, FRONTEND_SCRIPT, ROW_START, 23, 3752, 25,
-                                  (3760, 3767, 3774, 3781, 3788, 3794, 3801), (134, 155))
+                                  (3760, 3767, 3774, 3781, 3788, 3794, 3801))
 UPDATED_FRONTEND = FrontendVersion("63c3e3eb93253fff7d0278afba908ad6258ad383935fba411ca326390cba329a",
                                    0x64CB9, 3460, 35, 3341, 37,
-                                   (3349, 3356, 3363, 3370, 3377, 3383, 3390), (131, 152))
+                                   (3349, 3356, 3363, 3370, 3377, 3383, 3390))
 COMPRESSED_FRONTENDS = {
     "pc0": ("25f75ef3823e45080ec4d45e56ee1c65a8985f94c41fdabc61c56339af9dd8a9", LEGACY_FRONTEND),
     "pc4": ("742d5f9e9fa1c42d52961098ee424bb18156bb913eb54abf770e91261aed5666", UPDATED_FRONTEND),
@@ -238,7 +239,7 @@ def row_instructions(constants, version):
     return code
 
 
-def insert_instructions(code, position, instructions, prefix_target=False):
+def insert_instructions(code, position, instructions):
     def shifted(index):
         return index + (len(instructions) if index >= position else 0)
 
@@ -246,8 +247,7 @@ def insert_instructions(code, position, instructions, prefix_target=False):
     for pc, instruction in enumerate(code):
         if instruction & 63 in RELATIVE_BRANCHES:
             target = pc + 1 + ((instruction >> 6) & BX_MASK) - JUMP_BIAS
-            new_target = position if prefix_target and target == position else shifted(target)
-            offset = new_target - shifted(pc) - 1 + JUMP_BIAS
+            offset = shifted(target) - shifted(pc) - 1 + JUMP_BIAS
             check(0 <= offset <= BX_MASK, "Lua branch exceeded the supported distance")
             adjusted[pc] = (instruction & ~(BX_MASK << 6)) | offset << 6
     return adjusted[:position] + instructions + adjusted[position:]
@@ -264,24 +264,6 @@ def remap_rows(setup, version):
         for pc in positions:
             check(code[pc] == abc(SETTABLE, target, old_index, value_reg), "unexpected General Controls row assignment")
             code[pc] = abc(SETTABLE, target, new_index, value_reg)
-    return code
-
-
-def spacing_instructions(render, version):
-    normal = render.constants.index(41.400001525878906)
-    window = render.constants.index(20.0) + RK_CONSTANT
-    code = list(render.code)
-    first, second = version.multiply_positions
-    for pc, dest, value, scratch in ((second, 18, 15, 19), (first, 21, 21, 22)):
-        check(code[pc] == abc(MUL, dest, value, normal + RK_CONSTANT), "unexpected row spacing calculation")
-        code[pc] = abc(MUL, dest, value, scratch)
-        instructions = [
-            abx(LOADK, scratch, normal),
-            abc(EQ, 0, 1, window),
-            abx(JMP, 0, JUMP_BIAS + 1),
-            abx(LOADK, scratch, len(render.constants)),
-        ]
-        code = insert_instructions(code, pc, instructions, prefix_target=True)
     return code
 
 
@@ -310,16 +292,11 @@ def patch_frontend(data, version=LEGACY_FRONTEND):
     code = insert_instructions(remap_rows(setup, version), position, row_instructions(constants, version))
     setup_patch = replace_prototype(data, setup, (lua_string(ROW_LABEL), lua_string(ROW_ACTION)),
                                     code, data[setup.stack_offset])
-    render = root.children[16]
-    render_patch = replace_prototype(data, render, (struct.pack("<Bf", 3, ROW_SPACING),),
-                                     spacing_instructions(render, version), data[render.stack_offset])
-
-    result = bytearray(data[:setup.stack_offset] + setup_patch + data[setup.end:render.stack_offset] +
-                       render_patch + data[render.end:])
+    result = bytearray(data[:setup.stack_offset] + setup_patch + data[setup.end:])
     increase = len(result) - len(data)
     for offset in (0x20, block, version.script - 4):
         struct.pack_into("<I", result, offset, u32(data, offset) + increase)
-    verify_frontend(result, version, setup, render)
+    verify_frontend(result, version, setup, root.children[16])
     return bytes(result)
 
 
@@ -363,18 +340,14 @@ def verify_frontend(data, version=LEGACY_FRONTEND, stock_setup=None, stock_rende
     pda_index = setup.constants.index(13.0) + RK_CONSTANT
     check(setup.code[pos - 1] == abc(SETTABLE, version.row_register, pda_index, version.value_register),
           "native PDA row was not retained")
-    render = root.children[16]
-    first, second = version.multiply_positions
-    check(abs(render.constants[-1] - ROW_SPACING) < 0.001 and
-          render.code[first + 4] == abc(MUL, 21, 21, 22) and render.code[second + 8] == abc(MUL, 18, 15, 19),
-          "General Controls row spacing was not set")
     if stock_setup:
         check(setup.constants == stock_setup.constants + [ROW_LABEL, ROW_ACTION],
               "existing General Controls constants changed")
         check(setup.code == insert_instructions(remap_rows(stock_setup, version), pos, row),
               "unexpected General Controls bytecode change")
     if stock_render:
-        check(render.constants[:-1] == stock_render.constants and render.code == spacing_instructions(stock_render, version),
+        render = root.children[16]
+        check(render.constants == stock_render.constants and render.code == stock_render.code,
               "unexpected frontend renderer bytecode change")
 
 
@@ -418,20 +391,60 @@ def patch_live_frontend(packed, archive_name="pc4", probe=False):
     return result
 
 
-def stage_live_frontend(game, stage, probe):
-    archive = game / "archives_win32"
-    _, offset, size, _ = bundle_entry((archive / "pc4.tab").read_bytes(), FRONTEND_COMPRESSED_HASH)
-    with (archive / "pc4.arc").open("rb") as source:
-        patched = patch_live_frontend(read_range(source, offset, size), probe=probe)
-    dest = stage / "dropzone" / "gui" / "frontend.blz"
+def stage_asset(dest, patched):
     if dest.exists():
         check(dest.read_bytes() == patched, f"refusing to replace a different {dest}")
     else:
         dest.parent.mkdir(parents=True, exist_ok=True)
         with dest.open("xb") as out:
             out.write(patched)
-    check(dest.read_bytes() == patched, f"staged frontend.blz differs from the verified patch at {dest}")
-    print(f"Verified native Controls {'label probe' if probe else 'Release Tether row'} in {dest}")
+    check(dest.read_bytes() == patched, f"staged asset differs from the verified patch at {dest}")
+
+
+def read_asset(archive, stem, asset_hash):
+    _, offset, size, _ = bundle_entry((archive / f"{stem}.tab").read_bytes(), asset_hash)
+    with (archive / f"{stem}.arc").open("rb") as source:
+        return read_range(source, offset, size)
+
+
+def patch_keyboard_map(data):
+    check(hashlib.sha256(data).hexdigest() == KEYBOARD_MAP_SHA256, "unsupported stock keyboard map")
+    key_property = bytes.fromhex("0c f0 35 79 03")
+    action_property = bytes.fromhex("d3 cc 13 86 03")
+    record_header = bytes.fromhex("01 05 00 02 00")
+    record_id = 0x5A99F29E
+    count = struct.unpack_from("<H", data, 12)[0]
+    cursor = 14
+    insert_at = None
+    for _ in range(count):
+        entry_id = u32(data, cursor)
+        check(entry_id != record_id and data[cursor + 4:cursor + 14] == record_header + key_property,
+              "unexpected keyboard map record")
+        if entry_id > record_id and insert_at is None:
+            insert_at = cursor
+        key_size = struct.unpack_from("<H", data, cursor + 14)[0]
+        key_start = cursor + 16
+        action_header = key_start + key_size
+        check(data[key_start:action_header] != DEFAULT_KEY, "default Release Tether key is already mapped")
+        check(data[action_header:action_header + 5] == action_property, "invalid keyboard map action")
+        action_size = struct.unpack_from("<H", data, action_header + 5)[0]
+        cursor = action_header + 7 + action_size
+    check(cursor == len(data) and insert_at is not None, "invalid keyboard map record count")
+    record = pack_int(record_id) + record_header + key_property + struct.pack("<H", len(DEFAULT_KEY)) + DEFAULT_KEY
+    record += action_property + struct.pack("<H", len(ROW_ACTION)) + ROW_ACTION
+    return data[:12] + struct.pack("<H", count + 1) + data[14:insert_at] + record + data[insert_at:]
+
+
+def stage_live_frontend(game, stage, probe):
+    archive = game / "archives_win32"
+    stock = read_asset(archive, "pc4", FRONTEND_COMPRESSED_HASH)
+    frontend = stage / "dropzone" / "gui" / "frontend.blz"
+    stage_asset(frontend, patch_live_frontend(stock, probe=probe))
+    print(f"Verified native Controls {'label probe' if probe else 'Release Tether row'} in {frontend}")
+    if not probe:
+        keyboard = stage / "dropzone" / "Settings" / "keymap_keyboard.bin"
+        stage_asset(keyboard, patch_keyboard_map(read_asset(archive, "pc0", KEYBOARD_MAP_HASH)))
+        print(f"Verified the Release Tether default in {keyboard}")
 
 
 @contextmanager

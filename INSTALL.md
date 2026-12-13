@@ -2,12 +2,12 @@
 
 1. Exit Just Cause 2.
 2. Copy `JC2IndependentTether.asi` and `JC2IndependentTether.ini` next to `JustCause2.exe`. Use a Win32 ASI loader that calls `InitializeASI`.
-3. Copy the preview's `dropzone` folder into the game folder. The `gui/frontend.blz` override adds Release Tether. Remove Independent Tether overrides named `frontend.bl` or `frontend.agui` from older previews.
+3. Copy the preview's `dropzone` folder into the game folder. Remove Independent Tether overrides named `frontend.bl` or `frontend.agui` from older previews.
 4. Start the game and check that `JC2IndependentTether.log` reports that the preview is waiting for a live player controller.
 
 # Controls
 
-Open **Settings > Controls > Key Mapping > General** and bind **Release Tether**. The row is directly below **Grappling Hook**. It releases the completed tether while Rico keeps his player grapple.
+**Release Tether** defaults to **V** in the stock keyboard map. You can rebind it directly below **Grappling Hook** in **Settings > Controls > Key Mapping > General**. It releases the completed tether while Rico keeps his player grapple.
 
 # Playtest
 
@@ -24,4 +24,4 @@ Load the same save from the main menu. Check that the log reports gameplay callb
 
 Set `Logging=0` under `[Tether]` in the INI to disable logging on the next launch. The preview enables logging by default and rewrites `JC2IndependentTether.log` each launch. Copy the log before restarting if a check fails.
 
-To remove the mod, exit the game and remove `JC2IndependentTether.asi`, `JC2IndependentTether.ini`, and the mod's `dropzone/gui/frontend.blz`.
+To remove the mod, exit the game and remove `JC2IndependentTether.asi`, `JC2IndependentTether.ini`, `dropzone/gui/frontend.blz`, and `dropzone/Settings/keymap_keyboard.bin`.
