@@ -1,8 +1,10 @@
 #include "PlayerLookup.h"
+#include "ReleaseBinding.h"
 #include "WireList.h"
 
 #include <Windows.h>
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cwchar>
@@ -25,6 +27,8 @@ using NativeAim = void(__thiscall*)(void*);
 using NativeCanFire = bool(__thiscall*)(void*, const void*);
 using NativeFire = void(__thiscall*)(void*, const void*);
 using NativeImpact = void(__thiscall*)(void*, void*, void*, void*);
+using NativeActionUpdate = bool(__thiscall*)(void*, const void*, void*, float);
+using NativeInput = const void*(__thiscall*)(void*, unsigned);
 
 BYTE* image;
 HANDLE logFile = INVALID_HANDLE_VALUE;
@@ -39,6 +43,28 @@ void* nextAim;
 void* nextCanFire;
 void* nextFire;
 void* nextImpact;
+void* nextFireUpdate;
+void* nextPullUpdate;
+void* nextReelUpdate;
+void* nextAirReelUpdate;
+std::atomic<bool> replacementReady{false};
+std::atomic<void*> replacementAction{nullptr};
+std::atomic<void*> replacementDevice{nullptr};
+std::atomic<DWORD> replacementUpdated{0};
+std::atomic<bool> loggedHold{false};
+std::atomic<void*> pendingRelease{nullptr};
+
+enum class FireMode : unsigned
+{
+    WallLaunch = 5,
+    WallFlight = 6,
+    FinishFlight = 7,
+    Attached = 8,
+    AimSecond = 9,
+    HoldFirst = 10
+};
+
+constexpr unsigned kGrappleInput = 0x51;
 
 enum Trace : LONG
 {
@@ -92,6 +118,7 @@ void LoadSettings()
     if (wcscpy_s(filename, capacity, L"JC2IndependentTether.ini") != 0)
         return;
     loggingEnabled = GetPrivateProfileIntW(L"Tether", L"Logging", 1, path) != 0;
+    jc2::LoadReleaseBinding(path);
     if (loggingEnabled && wcscpy_s(filename, capacity, L"JC2IndependentTether.log") == 0)
     {
         logFile = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
@@ -311,6 +338,8 @@ public:
     WireScope(const WireScope&) = delete;
     WireScope& operator=(const WireScope&) = delete;
 
+    bool HasPair() const { return saved.wire != nullptr; }
+
 private:
     void* device{};
     jc2::PausedWire saved{};
@@ -322,6 +351,34 @@ const void* CharacterFromInterface(const void* interface)
     return interface ? static_cast<const BYTE*>(interface) - 0xf0 : nullptr;
 }
 
+const void* CharacterFromReference(const void* reference)
+{
+    return CharacterFromInterface(Field<const void*>(reference));
+}
+
+bool GrappleHeld(void* input)
+{
+    if (!input)
+        return false;
+    const auto* state = reinterpret_cast<NativeInput>(Address(0x984140))(input, kGrappleInput);
+    if (!state)
+        return false;
+    const auto phase = Field<BYTE>(state, 3) & 7;
+    return phase == 2 || phase == 3;
+}
+
+void StopReplacement()
+{
+    replacementDevice.store(nullptr);
+    replacementAction.store(nullptr);
+}
+
+void RefreshReplacement(void* device)
+{
+    replacementUpdated.store(GetTickCount());
+    replacementDevice.store(device);
+}
+
 bool __fastcall CanFire(void* action, void*, const void* characterInterface)
 {
     const WireScope scope(LocalPlayer(), CharacterFromInterface(characterInterface), ScopeKind::Availability);
@@ -330,9 +387,110 @@ bool __fastcall CanFire(void* action, void*, const void* characterInterface)
 
 void __fastcall Fire(void* action, void*, const void* characterReference)
 {
-    const WireScope scope(LocalPlayer(), CharacterFromInterface(Field<const void*>(characterReference)),
-                          ScopeKind::Fire);
+    const auto player = LocalPlayer();
+    const auto* owner = CharacterFromReference(characterReference);
+    const WireScope scope(player, owner, ScopeKind::Fire);
     reinterpret_cast<NativeFire>(nextFire)(action, characterReference);
+    if (!replacementReady.load() || !player.device || player.character != owner)
+        return;
+
+    StopReplacement();
+    const auto mode = Field<FireMode>(action, 0x38);
+    if (scope.HasPair() && !Field<BYTE>(action, 0x33) &&
+        (mode == FireMode::WallLaunch || mode == FireMode::Attached))
+    {
+        loggedHold.store(false);
+        replacementAction.store(action);
+        RefreshReplacement(player.device);
+        Log(mode == FireMode::WallLaunch ? "Staging replacement tether from a wall grapple.\r\n"
+                                        : "Staging replacement tether from an active grapple.\r\n");
+    }
+}
+
+bool __fastcall UpdateFire(void* action, void*, const void* characterReference, void* input, float dt)
+{
+    const auto native = reinterpret_cast<NativeActionUpdate>(nextFireUpdate);
+    if (replacementAction.load() != action)
+        return native(action, characterReference, input, dt);
+
+    const auto player = LocalPlayer();
+    if (!player.device || player.character != CharacterFromReference(characterReference))
+        return native(action, characterReference, input, dt);
+
+    auto& mode = *reinterpret_cast<FireMode*>(static_cast<BYTE*>(action) + 0x38);
+    const bool held = !Field<BYTE>(action, 0x40) && GrappleHeld(input);
+    const auto* active = Field<const void*>(player.device, 0x128);
+    if (held && !Field<BYTE>(action, 0x33))
+    {
+        RefreshReplacement(player.device);
+        if (mode == FireMode::WallFlight || mode == FireMode::FinishFlight)
+        {
+            // The wall hook has its own flight states. After impact, use the stock tether aim.
+            if (active)
+            {
+                mode = FireMode::HoldFirst;
+                Log("Wall grapple anchor landed. Waiting for the second tether target.\r\n");
+            }
+            else
+            {
+                *reinterpret_cast<float*>(static_cast<BYTE*>(action) + 0x3c) += dt;
+            }
+        }
+    }
+    else
+    {
+        StopReplacement();
+        if (mode == FireMode::AimSecond && active && !Field<BYTE>(action, 0x33))
+        {
+            using NativeResolveTarget = void(__thiscall*)(void*);
+            using NativeFinishFire = void(__thiscall*)(void*, const void*, void*);
+            reinterpret_cast<NativeResolveTarget>(Address(0x76f1d0))(player.device);
+            if (!Field<const void*>(player.device, 0x214))
+            {
+                reinterpret_cast<NativeFinishFire>(Address(0x5fbff0))(action, player.character, player.device);
+                Log("No second tether target. Resuming the player grapple.\r\n");
+                return true;
+            }
+            Log("Released Grapple with a second tether target.\r\n");
+        }
+    }
+
+    const bool finished = native(action, characterReference, input, dt);
+    if (finished)
+        StopReplacement();
+    return finished;
+}
+
+bool UpdateReel(void* next, void* action, const void* reference, void* input, float dt)
+{
+    auto* device = replacementDevice.load();
+    if (device && GetTickCount() - replacementUpdated.load() < 250 && GrappleHeld(input))
+    {
+        const auto player = LocalPlayer();
+        if (player.device == device && player.character == CharacterFromReference(reference) &&
+            Field<const void*>(device, 0x128))
+        {
+            if (!loggedHold.exchange(true))
+                Log("Paused the player reel while Grapple is held.\r\n");
+            return false;
+        }
+    }
+    return reinterpret_cast<NativeActionUpdate>(next)(action, reference, input, dt);
+}
+
+bool __fastcall UpdatePull(void* action, void*, const void* reference, void* input, float dt)
+{
+    return UpdateReel(nextPullUpdate, action, reference, input, dt);
+}
+
+bool __fastcall UpdateGroundReel(void* action, void*, const void* reference, void* input, float dt)
+{
+    return UpdateReel(nextReelUpdate, action, reference, input, dt);
+}
+
+bool __fastcall UpdateAirReel(void* action, void*, const void* reference, void* input, float dt)
+{
+    return UpdateReel(nextAirReelUpdate, action, reference, input, dt);
 }
 
 void __fastcall Impact(void* hook, void*, void* hit, void* object, void* contact)
@@ -356,6 +514,19 @@ void __fastcall UpdateAim(void* controller, void*)
             {"Impact", 0xeba87c, kImpact, reinterpret_cast<void*>(&Impact), &nextImpact},
         };
         const bool ready = InstallCallbacks(callbacks, ARRAYSIZE(callbacks));
+        if (ready)
+        {
+            const Callback replacementCallbacks[]{
+                {"Fire update", 0xec3af0, 0x61d6b0, reinterpret_cast<void*>(&UpdateFire), &nextFireUpdate},
+                {"Pull update", 0xec3038, 0x510a60, reinterpret_cast<void*>(&UpdatePull), &nextPullUpdate},
+                {"Ground reel update", 0xec7f08, 0x844b30, reinterpret_cast<void*>(&UpdateGroundReel), &nextReelUpdate},
+                {"Air reel update", 0xec7850, 0x6b8890, reinterpret_cast<void*>(&UpdateAirReel), &nextAirReelUpdate},
+            };
+            const bool installed = InstallCallbacks(replacementCallbacks, ARRAYSIZE(replacementCallbacks));
+            replacementReady.store(installed);
+            Log(installed ? "Replacement tether callbacks attached.\r\n"
+                          : "Replacement tether callback slots are unavailable.\r\n");
+        }
         InterlockedExchange(&gameplayInstall, ready ? 2 : -1);
         Log(ready ? "Gameplay callbacks attached on the player controller thread.\r\n"
                   : "Gameplay callback slots are unavailable. Using native grapple behavior.\r\n");
@@ -365,6 +536,22 @@ void __fastcall UpdateAim(void* controller, void*)
     {
         nativeAim(controller);
         return;
+    }
+    if (player.device && owner == player.character)
+    {
+        if (jc2::PollReleaseBinding())
+            pendingRelease.store(player.device);
+        if (pendingRelease.load() && !scoped && TryAcquireSRWLockExclusive(&wireLock))
+        {
+            if (pendingRelease.exchange(nullptr) == player.device)
+            {
+                // Expiring a completed pair leaves the separate Rico wire alone.
+                const auto released = jc2::PausePair(ReadWireList(player.device), Address(kWireVtable));
+                Log(released.wire ? "Released the completed tether with the keybind.\r\n"
+                                  : "Release Tether pressed with no live tether.\r\n");
+            }
+            ReleaseSRWLockExclusive(&wireLock);
+        }
     }
     const WireScope scope(player, owner, ScopeKind::Aim);
     nativeAim(controller);
@@ -420,7 +607,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log("Independent Tether 0.1.5 preview: waiting for a live player controller.\r\n");
+    Log("Independent Tether 0.1.6 preview: waiting for a live player controller.\r\n");
     const HANDLE worker = CreateThread(nullptr, 0, WaitForPlayer, nullptr, 0, nullptr);
     if (worker)
         CloseHandle(worker);
