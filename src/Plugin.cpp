@@ -66,6 +66,7 @@ thread_local const void* wallShotOwner;
 enum FireMode : unsigned
 {
     GroundFlight = 3,
+    FireUpperBody = 4,
     FireFromWall = 5,
     WallFlight = 6,
     Attached = 8,
@@ -428,13 +429,6 @@ bool DispatchHookEvent(void* layer, const void* event, void* next)
 {
     if (wallShotOwner)
     {
-        if (event == Address(0x1196f64) && layer == Field<void*>(wallShotOwner, 0x48c))
-        {
-            const bool fired = SendCharacterEvent(wallShotOwner, 0x1196f2c, 2);
-            Log(fired ? "The upper-body layer accepted the first shot from the wall.\r\n"
-                      : "The upper-body layer rejected the first shot from the wall.\r\n");
-            return fired;
-        }
         if ((event == Address(0x1196650) && layer == Field<void*>(wallShotOwner, 0x48c)) ||
             (event == Address(0x1196bc8) && layer == Field<void*>(wallShotOwner, 0x49c)))
             return true;
@@ -454,6 +448,9 @@ bool DispatchHookEvent(void* layer, const void* event, void* next)
         }
     }
     const bool handled = reinterpret_cast<NativeEvent>(next)(layer, event);
+    if (wallShotOwner && event == Address(0x1196f2c) && layer == Field<void*>(wallShotOwner, 0x49c))
+        Log(handled ? "The stock upper-body shot started from the wall.\r\n"
+                    : "The upper-body layer rejected the stock shot from the wall.\r\n");
     if (checkingDualEvent && event == Address(0x119652c))
         Log(handled ? "The upper-body layer accepted the stock dual grapple.\r\n"
                     : "The upper-body layer rejected the stock dual grapple.\r\n");
@@ -503,7 +500,10 @@ bool ReleaseTetherPressed(const void* character)
 
 bool HaveSecondAnchor(void* device)
 {
+    using ClearTarget = void(__thiscall*)(void*);
     using ResolveTarget = void(__thiscall*)(void*);
+    const auto clearTarget = reinterpret_cast<ClearTarget>(Address(0x84cbb0));
+    clearTarget(device);
     reinterpret_cast<ResolveTarget>(Address(0x76f1d0))(device);
     const auto* target = Field<const BYTE*>(device, 0x214);
     const auto* wire = static_cast<const jc2::Wire*>(ActiveWire(device));
@@ -521,8 +521,7 @@ bool HaveSecondAnchor(void* device)
     if (!distinct)
     {
         Log("Grapple release resolved the first anchor again.\r\n");
-        using ClearTarget = void(__thiscall*)(void*);
-        reinterpret_cast<ClearTarget>(Address(0x84cbb0))(device);
+        clearTarget(device);
     }
     return distinct;
 }
@@ -543,6 +542,13 @@ bool __fastcall UpdateFire(void* action, void*, const void* reference, void* inp
     {
         const auto* previousOwner = wallShotOwner;
         wallShotOwner = player.character;
+        // The wall launch moves Rico. The upper-body launch only fires and aims the hook.
+        if (ActiveWire(player.device))
+        {
+            using ClearPlayerWire = void(__thiscall*)(void*);
+            reinterpret_cast<ClearPlayerWire>(Address(0x5fbcb0))(player.device);
+        }
+        mode = FireUpperBody;
         const bool finished = native(action, reference, input, dt);
         wallShotOwner = previousOwner;
         if (finished)
@@ -595,6 +601,8 @@ bool __fastcall UpdateFire(void* action, void*, const void* reference, void* inp
 
     grappleAction.store(nullptr);
     deferredWire.store(nullptr);
+    if (!cancelled && !wire && (mode == HoldFirst || mode == AimSecond))
+        Log("Grapple released before a first anchor attached.\r\n");
     if (!cancelled && (mode == AimSecond || wire))
     {
         if (wire)
@@ -654,6 +662,8 @@ void __fastcall Impact(void* hook, void*, void* hit, void* object, void* contact
             deferredWire.store(landedWire);
             Log("The first hook landed. Waiting for Grapple release before reeling.\r\n");
         }
+        else if (grappleAction.load() == firstAction)
+            Log("The first hook hit without attaching an anchor.\r\n");
         localImpactRunning.store(false);
     }
     landedWire = previousWire;
@@ -776,7 +786,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log("Independent Tether 0.1.12 preview: waiting for a live player controller.\r\n");
+    Log("Independent Tether 0.1.13 preview: waiting for a live player controller.\r\n");
     const HANDLE worker = CreateThread(nullptr, 0, WaitForPlayer, nullptr, 0, nullptr);
     if (worker)
         CloseHandle(worker);
