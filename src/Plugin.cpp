@@ -519,7 +519,7 @@ void __fastcall AnimationEvent(void* observer, void*, const void* event, const v
         const auto player = LocalPlayer();
         if (player.device && player.character == owner && IsWallGrip(owner))
         {
-            if (sameEvent(event, observerBytes + 0x924))
+            if (sameEvent(event, observerBytes + 0x924) && !wallReelStarted.load())
             {
                 auto& grip = *reinterpret_cast<void**>(static_cast<BYTE*>(player.device) + 0x210);
                 auto& movement = *reinterpret_cast<unsigned*>(static_cast<BYTE*>(observer) + 0xa3c);
@@ -608,6 +608,81 @@ void LogAnchor(const char* label, const char* kind, const void* object, const Po
     Log(message);
 }
 
+void ReplayParkedHook(const jc2::Player& player, const void* wire)
+{
+    auto started = wallReelStarted.load();
+    if (!started && IsWallGrip(player.character))
+    {
+        started = GetTickCount();
+        wallReelStarted.store(started);
+        if (SendCharacterEvent(player.character, 0x1196830, 0))
+        {
+            replayWire.store(wire);
+            Log("Grapple released. Leaving the wall before activating the first anchor.\r\n");
+            return;
+        }
+    }
+    if (started && GetTickCount() - started >= 1500)
+    {
+        Log("The wall release or reel did not finish. Discarded the parked anchor.\r\n");
+        DestroyParkedAnchor();
+        wallReelStarted.store(0);
+        wallShotAction.store(nullptr);
+        return;
+    }
+
+    // The release animation still reads the active wire as its wall target.
+    const auto movement = MovementState(player.character);
+    if (IsWallGrip(player.character) ||
+        movement == Field<unsigned>(Address(0x11969cc)) || // S_REELED_IN_RELEASE_DROP
+        movement == Field<unsigned>(Address(0x119651c)) || // S_REELED_IN_RELEASE
+        movement == Field<unsigned>(Address(0x119670c)) || // S_REELED_RELEASE_TO_FALL
+        movement == Field<unsigned>(Address(0x1196a9c)))   // S_HANG_TO_FALL
+    {
+        replayWire.store(wire);
+        return;
+    }
+
+    using DeviceCallback = void(__thiscall*)(void*);
+    if (Field<const void*>(player.device, 0x210))
+        reinterpret_cast<DeviceCallback>(Address(0x59aef0))(player.device);
+    if (ActiveWire(player.device))
+        reinterpret_cast<DeviceCallback>(Address(0x5fbcb0))(player.device);
+
+    SetPlayerWire(player.device, parkedAnchor);
+    if (auto* state = Field<BYTE*>(player.character, 0xa34))
+        state[0x2b4] = 0;
+    const bool accepted = SendCharacterEvent(player.character, 0x1196b7c, 0);
+    if (accepted || ActiveWire(player.device) != wire)
+    {
+        parkedAnchor = {};
+        parkedDevice = nullptr;
+        wallShotAction.store(nullptr);
+        wallReelStarted.store(0);
+        if (!accepted)
+        {
+            Log("The movement layer removed the parked wire during the reel transition.\r\n");
+            return;
+        }
+        if (loggingEnabled)
+        {
+            const auto rico = Field<Point>(player.character, 0x18c);
+            char message[156];
+            std::snprintf(message, sizeof(message),
+                          "The movement layer started the reel after leaving the wall. Rico at (%.2f, %.2f, %.2f).\r\n",
+                          rico.x, rico.y, rico.z);
+            Log(message);
+        }
+        return;
+    }
+
+    // A rejected reel must stay out of the normal wire update.
+    SetPlayerWire(player.device, {});
+    if (!started)
+        wallReelStarted.store(GetTickCount());
+    replayWire.store(wire);
+}
+
 void ReplayHookHit(const jc2::Player& player)
 {
     const auto* wire = replayWire.exchange(nullptr);
@@ -618,37 +693,8 @@ void ReplayHookHit(const jc2::Player& player)
     }
     if (parkedDevice == player.device && parkedAnchor.wire == wire)
     {
-        const auto started = wallReelStarted.load();
-        if (IsWallGrip(player.character))
-        {
-            if (!started && SendCharacterEvent(player.character, 0x1196830, 0))
-            {
-                wallReelStarted.store(GetTickCount());
-                replayWire.store(wire);
-                Log("Grapple released. Leaving the wall before activating the first anchor.\r\n");
-                return;
-            }
-            if (started && GetTickCount() - started < 1500)
-            {
-                replayWire.store(wire);
-                return;
-            }
-            Log("The stock wall release did not finish. Discarded the parked anchor.\r\n");
-            wallReelStarted.store(0);
-            wallShotAction.store(nullptr);
-            DestroyParkedAnchor();
-            return;
-        }
-        if (ActiveWire(player.device))
-        {
-            using ClearPlayerWire = void(__thiscall*)(void*);
-            reinterpret_cast<ClearPlayerWire>(Address(0x5fbcb0))(player.device);
-        }
-        SetPlayerWire(player.device, parkedAnchor);
-        parkedAnchor = {};
-        parkedDevice = nullptr;
-        wallShotAction.store(nullptr);
-        Log("Activated the parked first anchor for the player reel.\r\n");
+        ReplayParkedHook(player, wire);
+        return;
     }
     if (ActiveWire(player.device) != wire)
     {
@@ -1144,7 +1190,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log("Independent Tether 0.1.19 preview: waiting for a live player controller.\r\n");
+    Log("Independent Tether 0.1.20 preview: waiting for a live player controller.\r\n");
     const HANDLE worker = CreateThread(nullptr, 0, WaitForPlayer, nullptr, 0, nullptr);
     if (worker)
         CloseHandle(worker);

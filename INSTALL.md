@@ -18,7 +18,7 @@ Load the same save from the main menu. Check that the log reports gameplay callb
 3. With a tether active, tap Grapple at a wall. Check that Rico reels in and the tether stays connected. Repeat by holding on the same spot until the hook lands, then releasing. Open the parachute mid-reel on another grapple and check that the tether survives the slingshot.
 4. Hold Grapple on a valid first anchor, then release into empty sky. Check that Rico keeps the first grapple and the old tether stays connected.
 5. With a tether active, grapple to a building and hang there. Hold Grapple at a vehicle. Check that the new cable attaches to the vehicle and Rico stays on the wall. Aim at a second vehicle or a world surface and release. Check that the new pair starts at the first vehicle, replaces the old tether, and leaves Rico on the building.
-6. Repeat from the building and release into empty sky. Check that Rico starts reeling toward the first anchor on release and the old tether stays connected.
+6. While hanging on the building with a tether active, tap Grapple at a car. Check that Rico leaves the wall and reels toward the car without snapping to it. Repeat by holding Grapple on the car and releasing into empty sky. The tether should stay connected in both cases.
 7. Press Release Tether once while grounded and again while hanging from a building. Check that the completed tether drops and Rico stays attached to the building.
 8. Change the Release Tether bind in Key Mapping and check that the game remembers it after a restart.
 
