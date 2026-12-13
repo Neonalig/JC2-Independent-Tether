@@ -30,6 +30,7 @@ using NativeImpact = void(__thiscall*)(void*, void*, void*, void*);
 using NativeUpdateFire = bool(__thiscall*)(void*, const void*, void*, float);
 using NativeEvent = bool(__thiscall*)(void*, const void*);
 using NativeInput = const void*(__thiscall*)(void*, unsigned);
+using CharacterEvent = bool(__thiscall*)(const void*, const void*, unsigned);
 
 BYTE* image;
 HANDLE logFile = INVALID_HANDLE_VALUE;
@@ -54,15 +55,18 @@ std::atomic<const void*> grappleOwner{nullptr};
 std::atomic<DWORD> grapplePressedAt{0};
 std::atomic<const void*> deferredWire{nullptr};
 std::atomic<const void*> replayWire{nullptr};
+std::atomic<DWORD> wallReelStarted{0};
 std::atomic<void*> pendingRelease{nullptr};
 std::atomic<bool> localImpactRunning{false};
 thread_local void* grappleImpactDevice;
 thread_local const void* landedWire;
 thread_local bool checkingDualEvent;
+thread_local const void* wallShotOwner;
 
 enum FireMode : unsigned
 {
     GroundFlight = 3,
+    FireFromWall = 5,
     WallFlight = 6,
     Attached = 8,
     AimSecond = 9,
@@ -363,23 +367,84 @@ const void* ActiveWire(const void* device)
     return Field<const void*>(device, 0x128);
 }
 
+bool SendCharacterEvent(const void* character, std::uint32_t event, unsigned layer)
+{
+    return reinterpret_cast<CharacterEvent>(Address(0x73f7f0))(character, Address(event), layer);
+}
+
+unsigned MovementState(const void* character)
+{
+    using StateToken = const unsigned*(__thiscall*)(const void*, unsigned);
+    return *reinterpret_cast<StateToken>(Address(0x7f5240))(character, 0);
+}
+
 void ReplayHookHit(const jc2::Player& player)
 {
-    if (const auto* wire = replayWire.exchange(nullptr);
-        wire && player.character == grappleOwner.load() && ActiveWire(player.device) == wire)
+    const auto* wire = replayWire.exchange(nullptr);
+    if (!wire || player.character != grappleOwner.load() || ActiveWire(player.device) != wire)
     {
-        using Dispatch = bool(__thiscall*)(const void*, const void*, unsigned);
-        using InWallState = bool(__thiscall*)(const void*);
-        const auto dispatch = reinterpret_cast<Dispatch>(Address(0x73f7f0));
-        if (auto* state = Field<BYTE*>(player.character, 0xa34))
-            state[0x2b4] = reinterpret_cast<InWallState>(Address(0x7ebc20))(player.character);
-        dispatch(player.character, Address(0x1196b7c), 0);
-        Log("Grapple released. Started the native reel.\r\n");
+        wallReelStarted.store(0);
+        return;
     }
+    const auto started = wallReelStarted.load();
+    const auto movement = MovementState(player.character);
+    if (started && movement == Field<unsigned>(Address(0x1196858)))
+    {
+        if (GetTickCount() - started < 1500)
+            replayWire.store(wire);
+        else
+        {
+            wallReelStarted.store(0);
+            Log("The wall transition timed out before the native reel.\r\n");
+        }
+        return;
+    }
+    using InWallState = bool(__thiscall*)(const void*);
+    if (auto* state = Field<BYTE*>(player.character, 0xa34))
+        state[0x2b4] = reinterpret_cast<InWallState>(Address(0x7ebc20))(player.character);
+    if (SendCharacterEvent(player.character, 0x1196b7c, 0))
+    {
+        wallReelStarted.store(0);
+        Log("Grapple released. The movement layer accepted the native reel.\r\n");
+        return;
+    }
+    if (!started && (movement == Field<unsigned>(Address(0x11970bc)) ||
+                     movement == Field<unsigned>(Address(0x1196e08))))
+    {
+        // Play the native wall exit animation using the anchor that already landed.
+        wallReelStarted.store(GetTickCount());
+        if (SendCharacterEvent(player.character, 0x1196f64, 0))
+        {
+            replayWire.store(wire);
+            Log("Grapple released. Leaving the wall to reel toward the first anchor.\r\n");
+            return;
+        }
+    }
+    wallReelStarted.store(0);
+    Log("Grapple released. The movement layer rejected the native reel.\r\n");
 }
 
 bool DispatchHookEvent(void* layer, const void* event, void* next)
 {
+    if (wallShotOwner)
+    {
+        if (event == Address(0x1196f64) && layer == Field<void*>(wallShotOwner, 0x48c))
+        {
+            const bool fired = SendCharacterEvent(wallShotOwner, 0x1196f2c, 2);
+            Log(fired ? "The upper-body layer accepted the first shot from the wall.\r\n"
+                      : "The upper-body layer rejected the first shot from the wall.\r\n");
+            return fired;
+        }
+        if ((event == Address(0x1196650) && layer == Field<void*>(wallShotOwner, 0x48c)) ||
+            (event == Address(0x1196bc8) && layer == Field<void*>(wallShotOwner, 0x49c)))
+            return true;
+    }
+    if (event == Address(0x1196f2c) && wallReelStarted.load())
+    {
+        const auto* owner = grappleOwner.load();
+        if (owner && layer == Field<void*>(owner, 0x49c))
+            return true;
+    }
     if (grappleImpactDevice && grappleAction.load() && event == Address(0x1196b7c))
     {
         if (const auto* wire = ActiveWire(grappleImpactDevice))
@@ -443,7 +508,10 @@ bool HaveSecondAnchor(void* device)
     const auto* target = Field<const BYTE*>(device, 0x214);
     const auto* wire = static_cast<const jc2::Wire*>(ActiveWire(device));
     if (!target || !wire || !wire->endpointsBegin)
+    {
+        Log("Grapple release did not resolve a second anchor.\r\n");
         return false;
+    }
     const auto* first = wire->endpointsBegin;
     const float x = Field<float>(first, 8) - Field<float>(target, 8);
     const float y = Field<float>(first, 12) - Field<float>(target, 12);
@@ -452,6 +520,7 @@ bool HaveSecondAnchor(void* device)
                           x * x + y * y + z * z > Field<float>(Address(0xeba07c));
     if (!distinct)
     {
+        Log("Grapple release resolved the first anchor again.\r\n");
         using ClearTarget = void(__thiscall*)(void*);
         reinterpret_cast<ClearTarget>(Address(0x84cbb0))(device);
     }
@@ -470,6 +539,16 @@ bool __fastcall UpdateFire(void* action, void*, const void* reference, void* inp
         return native(action, reference, input, dt);
 
     auto& mode = *reinterpret_cast<unsigned*>(static_cast<BYTE*>(action) + 0x38);
+    if (mode == FireFromWall && !Field<BYTE>(action, 0x33))
+    {
+        const auto* previousOwner = wallShotOwner;
+        wallShotOwner = player.character;
+        const bool finished = native(action, reference, input, dt);
+        wallShotOwner = previousOwner;
+        if (finished)
+            grappleAction.store(nullptr);
+        return finished;
+    }
     if (mode == GroundFlight || mode == WallFlight)
         mode = HoldFirst;
 
@@ -494,8 +573,14 @@ bool __fastcall UpdateFire(void* action, void*, const void* reference, void* inp
         GetTickCount() - grapplePressedAt.load() < 1200 && Field<float>(action, 0x3c) >= Field<float>(action, 0x34))
         return false;
 
-    if (!cancelled && mode == AimSecond && HaveSecondAnchor(player.device))
+    if (!cancelled && wire && (mode == HoldFirst || mode == AimSecond) && HaveSecondAnchor(player.device))
     {
+        if (mode == HoldFirst)
+        {
+            using StartAim = void(__thiscall*)(void*, unsigned);
+            reinterpret_cast<StartAim>(Address(0x735700))(static_cast<BYTE*>(player.device) + 0x218, 3);
+            mode = AimSecond;
+        }
         // The stock dual action needs the upper-body hook-hit transition.
         Log("Grapple released with a second anchor. Running the stock dual-hook action.\r\n");
         checkingDualEvent = true;
@@ -512,6 +597,8 @@ bool __fastcall UpdateFire(void* action, void*, const void* reference, void* inp
     deferredWire.store(nullptr);
     if (!cancelled && (mode == AimSecond || wire))
     {
+        if (wire)
+            Log("Grapple released with one anchor. Committing to the player grapple.\r\n");
         using Finish = void(__thiscall*)(void*, const void*, void*);
         reinterpret_cast<Finish>(Address(0x5fbff0))(action, player.character, player.device);
         replayWire.store(wire);
@@ -536,6 +623,7 @@ void __fastcall Fire(void* action, void*, const void* characterReference)
         Field<BYTE>(action, 0x31) && !Field<BYTE>(action, 0x33))
     {
         replayWire.store(nullptr);
+        wallReelStarted.store(0);
         deferredWire.store(nullptr);
         grapplePressedAt.store(GetTickCount());
         grappleOwner.store(owner);
@@ -688,7 +776,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log("Independent Tether 0.1.11 preview: waiting for a live player controller.\r\n");
+    Log("Independent Tether 0.1.12 preview: waiting for a live player controller.\r\n");
     const HANDLE worker = CreateThread(nullptr, 0, WaitForPlayer, nullptr, 0, nullptr);
     if (worker)
         CloseHandle(worker);
