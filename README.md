@@ -20,13 +20,13 @@ On first run, review the license in `ProcDump.log`. If you agree, run `& .\build
 cmake -S . -B build -A Win32
 cmake --build build --config RelWithDebInfo
 ctest --test-dir build -C RelWithDebInfo --output-on-failure
-cmake --install build --config RelWithDebInfo --prefix releases/2.0.8
+cmake --install build --config RelWithDebInfo --prefix releases/2.0.9-preview
 ```
 
-Stage the frontend and default keyboard map overrides from the matching Steam archives.
+The install target stages the runtime Controls manifest with the ASI and INI. Use `Build-NativeControls.py` to reproduce the 2.0.8 loose overrides or for standalone diagnostics. Stage those files in a separate directory.
 
 ```powershell
-python tools/Build-NativeControls.py "<Just Cause 2 install directory>" releases/2.0.8
+python tools/Build-NativeControls.py "<Just Cause 2 install directory>" build/legacy-controls
 ```
 
 Add `--probe` and use an empty staging folder to generate a diagnostic override. It prefixes the existing Grappling Hook row with `[PC4 BLZ]` for a visual check.

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(JC2IndependentTether VERSION 2.0.8 LANGUAGES CXX)
+project(JC2IndependentTether VERSION 2.0.9 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Build with MSVC for Win32.")
@@ -17,6 +17,7 @@ target_link_options(JC2IndependentTether PRIVATE "/PDBALTPATH:JC2IndependentTeth
 set_target_properties(JC2IndependentTether PROPERTIES SUFFIX ".asi")
 install(TARGETS JC2IndependentTether LIBRARY DESTINATION .)
 install(FILES INSTALL.md JC2IndependentTether.ini DESTINATION .)
+install(FILES independent-tether.jc2mod.json DESTINATION JC2AssetComposition/mods)
 
 include(CTest)
 if(BUILD_TESTING)

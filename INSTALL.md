@@ -1,11 +1,12 @@
 # Install
 
-Requires Just Cause 2 for Steam, Win32 executable 1.0.0.2, and a Win32 ASI loader that calls `InitializeASI`.
+Requires Just Cause 2 for Steam, Win32 executable 1.0.0.2, a Win32 ASI loader that calls `InitializeASI`, and JC2 Asset Composition 0.1.0 preview or compatible.
 
 1. Exit Just Cause 2.
-2. Copy `JC2IndependentTether.asi` and `JC2IndependentTether.ini` next to `JustCause2.exe`. Keep your existing INI if you want to preserve custom settings.
-3. Copy the release's `dropzone` folder into the game folder. If either override already exists, check Compatibility below. Remove Independent Tether overrides named `frontend.bl` or `frontend.agui` from older previews.
-4. Start the game and check for both tether actions under **Settings > Controls > Key Mapping > General**.
+2. Install JC2 Asset Composition and create an empty `JC2AssetComposition/compose.enabled` file if composition is disabled.
+3. Extract this preview into the game folder. Keep your existing `JC2IndependentTether.ini` to preserve custom settings.
+4. If you are upgrading from an older Tether release, remove the loose frontend and keyboard-map files installed by Tether. See Compatibility below.
+5. Start the game and check for both tether actions under **Settings > Controls > Key Mapping > General**.
 
 # Controls
 
@@ -29,7 +30,9 @@ Existing profiles without a Retract Tether binding get **B** if that key is free
 
 # Compatibility
 
-The native menu and default bindings use `dropzone/gui/frontend.blz` and `dropzone/Settings/keymap_keyboard.bin`. Another mod that replaces either file needs a merged override. Back up existing files before installing. The release reads its reel audio from the installed Steam archive and ships the menu and keymap as loose overrides.
+The manifest at `JC2AssetComposition/mods/independent-tether.jc2mod.json` adds both rows and their default bindings at runtime. Use the same game-relative paths when installing through a mod manager. The reel audio comes from the installed Steam archive.
+
+Older Tether releases installed `dropzone/gui/frontend.blz` and `dropzone/Settings/keymap_keyboard.bin`. Some previews used `frontend.bl` or `frontend.agui`. Remove the copies installed by Tether. Keep other mods' overrides installed. Asset Composition can use supported full-file overrides as the base and logs unsupported layouts in `JC2AssetComposition.log`. The standalone 2.0.8 package uses loose overrides if you play without the framework.
 
 # Playtest
 
@@ -52,4 +55,4 @@ Load a save from the main menu. If diagnostics are enabled, check that the log r
 
 With diagnostics enabled, copy the log before restarting. The next launch with logging enabled rewrites it.
 
-To remove the mod, exit the game and remove `JC2IndependentTether.asi` and `JC2IndependentTether.ini`. Restore any previous menu and keymap overrides, or remove the two files installed by this mod.
+To remove the mod, exit the game and remove `JC2IndependentTether.asi`, `JC2IndependentTether.ini`, and `JC2AssetComposition/mods/independent-tether.jc2mod.json`.

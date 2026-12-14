@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "jc2.independent-tether",
+  "contributions": [
+    {
+      "asset": "gui/frontend.blz",
+      "schema": "jc2.frontend.controls/1",
+      "operations": [
+        {"op": "insert-row", "action": "DETACH_GRAPPLE", "label": "Release Tether", "after": "FIRE_GRAPPLE"},
+        {"op": "insert-row", "action": "DEC_GRAPPLE_DISTANCE", "label": "Retract Tether", "after": "FIRE_GRAPPLE"}
+      ]
+    },
+    {
+      "asset": "settings/keymap_keyboard.bin",
+      "schema": "jc2.keymap.keyboard/1",
+      "operations": [
+        {"op": "add-default", "action": "DETACH_GRAPPLE", "key": "V", "record": 1520038558},
+        {"op": "add-default", "action": "DEC_GRAPPLE_DISTANCE", "key": "B", "record": 1520038559}
+      ]
+    }
+  ]
+}
