@@ -80,6 +80,7 @@ thread_local void* grappleImpactDevice;
 thread_local const void* landedWire;
 thread_local bool checkingDualEvent;
 thread_local const void* wallShotOwner;
+thread_local const void* pivotReleaseOwner;
 
 enum FireMode : unsigned
 {
@@ -1084,11 +1085,14 @@ void ReplayHookHit(const jc2::Player& player)
 
 bool DispatchHookEvent(void* layer, const void* event, void* next)
 {
-    if (wallShotOwner)
+    const auto* keepPose = pivotReleaseOwner ? pivotReleaseOwner : wallShotOwner;
+    if (keepPose && ((event == Address(0x1196650) && layer == Field<void*>(keepPose, 0x48c)) ||
+                     (event == Address(0x1196bc8) && layer == Field<void*>(keepPose, 0x49c))))
     {
-        if ((event == Address(0x1196650) && layer == Field<void*>(wallShotOwner, 0x48c)) ||
-            (event == Address(0x1196bc8) && layer == Field<void*>(wallShotOwner, 0x49c)))
-            return true;
+        if (pivotReleaseOwner)
+            Log(event == Address(0x1196650) ? "Kept movement pose during pivot release.\r\n" :
+                                              "Kept upper-body pose during pivot release.\r\n");
+        return true;
     }
     if (grappleImpactDevice && grappleAction.load() && event == Address(0x1196b7c))
     {
@@ -1614,6 +1618,25 @@ DWORD WINAPI WaitForPlayer(void*)
         : "Independent Tether: player controller callback slot is unavailable.\r\n");
     return 0;
 }
+}
+
+extern "C" __declspec(dllexport) bool __cdecl JC2ReleasePivotKeepingPose(const void* owner, void* device,
+                                                                         const void* wire)
+{
+    if (!releaseLogicReady.load() || !wire || !device || pivotReleaseOwner ||
+        GetCurrentThreadId() != static_cast<DWORD>(InterlockedCompareExchange(&gameThread, 0, 0)))
+        return false;
+
+    const auto player = LocalPlayer();
+    if (player.character != owner || player.device != device || ActiveWire(device) != wire)
+        return false;
+
+    // Keep native cable, sound and device cleanup. Only the synchronous detach events need filtering.
+    using Release = void(__thiscall*)(void*);
+    pivotReleaseOwner = owner;
+    reinterpret_cast<Release>(Address(0x7504b0))(device);
+    pivotReleaseOwner = nullptr;
+    return true;
 }
 
 extern "C" __declspec(dllexport) void __cdecl InitializeASI()
