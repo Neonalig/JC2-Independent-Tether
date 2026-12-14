@@ -1039,6 +1039,17 @@ void ReplayHookHit(const jc2::Player& player)
         wallReelStarted.store(0);
         return;
     }
+    const auto momentum = GetModuleHandleW(L"JC2ParachuteMomentumFix.asi");
+    using KeepPivot = bool(__cdecl*)(const void*, const void*, const void*);
+    const auto keepPivot = momentum
+        ? reinterpret_cast<KeepPivot>(GetProcAddress(momentum, "JC2WingsuitKeepsGrapplePivot")) : nullptr;
+    if (keepPivot && keepPivot(player.character, player.device, wire))
+    {
+        wallReelStarted.store(0);
+        Log("Grapple released. Leaving the fixed wire attached for wingsuit flight.\r\n");
+        return;
+    }
+
     const auto started = wallReelStarted.load();
     const auto movement = MovementState(player.character);
     using InWallState = bool(__thiscall*)(const void*);
