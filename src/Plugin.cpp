@@ -19,6 +19,8 @@ constexpr std::uint32_t kPreferredBase = 0x400000;
 constexpr DWORD kTimestamp = 0x4c1b5791;
 constexpr DWORD kImageSize = 0x10d2000;
 constexpr std::uint32_t kPlayerManager = 0x118fb24;
+constexpr std::uint32_t kHudManager = 0x118fc20;
+constexpr std::uint32_t kInputDevices = 0x1196074;
 constexpr std::uint32_t kCharacterVtable = 0xeb881c;
 constexpr std::uint32_t kDeviceVtable = 0xeba968;
 constexpr std::uint32_t kWireVtable = 0xeba9c8;
@@ -102,7 +104,9 @@ enum Trace : LONG
     Overlap = 1 << 4,
     WaitingForLayers = 1 << 5,
     MissingGrappleAudio = 1 << 6,
-    InvalidAnchor = 1 << 7
+    InvalidAnchor = 1 << 7,
+    ReleaseInteraction = 1 << 8,
+    RetractInteraction = 1 << 9
 };
 
 BYTE* Address(std::uint32_t virtualAddress)
@@ -197,8 +201,8 @@ bool RedirectCall(std::uint32_t site, std::uint32_t original, const void* replac
 
 struct KeyBinding
 {
-    unsigned key;
     unsigned action;
+    unsigned key;
 };
 
 int BindingCount(const KeyBinding* begin, const KeyBinding* end)
@@ -239,7 +243,7 @@ bool AddTetherBinding(void* bindings, KeyBinding fallback, const char* occupied)
 
 void SeedTetherBindings()
 {
-    auto* devices = Field<BYTE*>(Address(0x1196074));
+    auto* devices = Field<BYTE*>(Address(kInputDevices));
     if (!devices)
         return;
     auto* bindings = devices + 0x168;
@@ -251,9 +255,9 @@ void SeedTetherBindings()
     if (InterlockedExchange(&considered, 1))
         return;
 
-    const bool releaseAdded = AddTetherBinding(bindings, {'V' - 'A', kReleaseTetherAction},
+    const bool releaseAdded = AddTetherBinding(bindings, {kReleaseTetherAction, 'V' - 'A'},
         "V is already bound in this profile. Use Asset Composition to bind Release Tether.\r\n");
-    const bool retractAdded = retractionEnabled && AddTetherBinding(bindings, {'B' - 'A', kRetractTetherAction},
+    const bool retractAdded = retractionEnabled && AddTetherBinding(bindings, {kRetractTetherAction, 'B' - 'A'},
         "B is already bound in this profile. Use Asset Composition to bind Retract Tether.\r\n");
     if (!releaseAdded && !retractAdded)
         return;
@@ -271,6 +275,55 @@ void SeedTetherBindings()
         Log("Added the default V binding for Release Tether to this session.\r\n");
     if (retractAdded)
         Log("Added the default B binding for Retract Tether to this session.\r\n");
+}
+
+bool HudUsesKey(const BYTE* buttons, unsigned key)
+{
+    // The HUD draws the published buffer while gameplay fills the other buffer.
+    for (unsigned slot = 0; slot < 6; ++slot)
+    {
+        for (unsigned buffer = 0; buffer < 2; ++buffer)
+        {
+            if (Field<unsigned>(buttons, 0x10 + slot * 8 + buffer * 4) != key)
+                continue;
+            const auto* label = buttons + 0x70 + slot * 0x38 + buffer * 0x1c;
+            const auto length = Field<unsigned>(label, 0x14);
+            const auto capacity = Field<unsigned>(label, 0x18);
+            if (!length || capacity < 15 || length > capacity)
+                continue;
+            const auto* text = capacity == 15 ? reinterpret_cast<const char*>(label + 4)
+                                              : Field<const char*>(label, 4);
+            if (text && !(length == 2 && std::memcmp(text, "-1", 2) == 0))
+                return true;
+        }
+    }
+    return false;
+}
+
+bool InteractionUsesTetherKey(unsigned action)
+{
+    __try
+    {
+        const auto* devices = Field<const BYTE*>(Address(kInputDevices));
+        const auto* hud = Field<const BYTE*>(Address(kHudManager));
+        if (!devices || !hud)
+            return false;
+
+        const auto* begin = Field<const KeyBinding*>(devices, 0x16c);
+        const auto* end = Field<const KeyBinding*>(devices, 0x170);
+        const auto count = BindingCount(begin, end);
+        for (int index = 0; index < count; ++index)
+        {
+            const auto& binding = begin[index];
+            if (binding.action == action && binding.key != UINT_MAX && HudUsesKey(hud + 0x1c0, binding.key))
+                return true;
+        }
+        return false;
+    }
+    __except (jc2::AccessFault(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+    {
+        return false;
+    }
 }
 
 const char* __fastcall TetherKeyLabel(void* ui, void*, const char* action)
@@ -1598,12 +1651,19 @@ void __fastcall UpdateAim(void* controller, void*)
         if (onGameThread)
             SeedTetherBindings();
         const bool detachPressed = InputPhase(input, kReleaseTetherAction) == 2;
-        if (detachPressed)
+        const bool releaseBlocked = detachPressed && InteractionUsesTetherKey(kReleaseTetherAction);
+        if (releaseBlocked)
+            LogOnce(ReleaseInteraction, "A native HUD interaction took priority over Release Tether.\r\n");
+        else if (detachPressed)
             pendingRelease.store(player.device);
         if (retractionEnabled && onGameThread)
         {
             const auto phase = InputPhase(input, kRetractTetherAction);
-            SelectRetraction(player, !detachPressed && (phase == 2 || phase == 3));
+            const bool retractHeld = phase == 2 || phase == 3;
+            const bool retractBlocked = retractHeld && InteractionUsesTetherKey(kRetractTetherAction);
+            if (retractBlocked)
+                LogOnce(RetractInteraction, "A native HUD interaction took priority over Retract Tether.\r\n");
+            SelectRetraction(player, (!detachPressed || releaseBlocked) && retractHeld && !retractBlocked);
             if (!jc2::PlayRetractionAudio(TetherSoundSystem(), Field<Point>(owner, 0x18c), retractSound.load(),
                                          retractSnap.exchange(false), &Log))
                 LogOnce(MissingGrappleAudio, "Could not start or update the native grapple sound event.\r\n");

@@ -28,6 +28,8 @@ Edit `[Tether]` in `JC2IndependentTether.ini` and restart JC2.
 
 Existing profiles keep their bindings. The defaults use **V** and **B** if the keys are free. If either key is taken, use Asset Composition to bind the action in **General**.
 
+When a native HUD interaction uses the same key, the interaction takes priority.
+
 # Compatibility
 
 Use Independent Tether 2.0.13 or newer with the standalone Wingsuit to keep fixed grapples attached through flight. Parachute Improvements retains its existing Tether integration, supported from Tether 2.0.12.
@@ -54,6 +56,7 @@ Load a save from the main menu. If diagnostics are enabled, check that the log r
 12. Restart with `Retraction=0` and check that Retract Tether has no effect.
 13. Restart with `InitialTug=0` and attach a vehicle to a wall. The second anchor should join without a lurch. Drive away until the rope runs out of slack.
 14. Try lower speed and strength settings. Check that retraction takes longer and pulls more gently.
+15. Bind a tether action and a contextual interaction to the same key. With a completed tether active, press the key at the interaction prompt, then away from the prompt. Check that the first press performs the interaction and the second uses the tether action. Repeat for both tether actions.
 
 With diagnostics enabled, copy the log before restarting. The next launch with logging enabled rewrites it.
 
