@@ -1,3 +1,4 @@
+#include "JC2Controls.h"
 #include "PlayerLookup.h"
 #include "Retraction.h"
 #include "RetractionAudio.h"
@@ -33,6 +34,7 @@ constexpr unsigned kRetractTetherAction = 0x4f;
 constexpr unsigned kReleaseTetherAction = 0x50;
 constexpr unsigned kCrouchAction = 0x24;
 constexpr unsigned kLeftControlKey = 53;
+constexpr jc2::Control kCancelReel{kCrouchAction, kLeftControlKey, VK_LCONTROL};
 constexpr char kCancelReelPrompt[] = "Cancel Reel";
 constexpr std::uint32_t kReelStates[]{
     0x1196a5c, // S_REEL_START
@@ -1275,8 +1277,22 @@ void* TetherInput(const void* character)
     return context != 2 && context != 3 ? Field<void*>(input, 4) : nullptr;
 }
 
+const jc2::ControlsV1* ControlsApi()
+{
+    static const auto* api = [] {
+        const auto* controls = jc2::GetControls();
+        Log(controls ? "Cancel Reel uses the Asset Composition Controls API.\r\n"
+                     : "Cancel Reel is available without a HUD prompt.\r\n");
+        return controls;
+    }();
+    return api;
+}
+
 unsigned CrouchKey()
 {
+    if (const auto* api = ControlsApi())
+        return api->boundKey(kCancelReel.action, kCancelReel.defaultKey);
+
     const auto* devices = Field<const void*>(Address(kInputDevices));
     const auto* begin = devices ? Field<const KeyBinding*>(devices, 0x16c) : nullptr;
     const auto* end = devices ? Field<const KeyBinding*>(devices, 0x170) : nullptr;
@@ -1307,10 +1323,8 @@ void SampleReelCancel(void* input)
 
 bool WantsReelCancel()
 {
-    using AssignString = void*(__thiscall*)(void*, const char*);
-    auto* hud = Field<BYTE*>(Address(kHudManager));
-    auto* buttons = hud ? hud + 0x1c0 : nullptr;
-    const auto assign = Field<AssignString>(Address(0xd93264));
+    const auto* hud = Field<const BYTE*>(Address(kHudManager));
+    const auto* buttons = hud ? hud + 0x1c0 : nullptr;
     if (cancelReelKey == UINT_MAX || (buttons && HudUsesKey(buttons, cancelReelKey, kCancelReelPrompt)))
         return false;
     if (cancelReelPressed)
@@ -1318,32 +1332,8 @@ bool WantsReelCancel()
         cancelReelPressed = false;
         return true;
     }
-    if (!buttons || !assign)
-        return false;
-
-    const auto buffer = buttons[0] & 1;
-    unsigned* emptyKey = nullptr;
-    BYTE* emptyLabel = nullptr;
-    for (unsigned slot = 0; slot < 6; ++slot)
-    {
-        auto* key = reinterpret_cast<unsigned*>(buttons + 0x10 + slot * 8 + buffer * 4);
-        auto* label = buttons + 0x70 + slot * 0x38 + buffer * 0x1c;
-        unsigned length;
-        const auto* text = HudLabel(label, length);
-        if (*key == cancelReelKey && text && length == sizeof(kCancelReelPrompt) - 1 &&
-            std::memcmp(text, kCancelReelPrompt, length) == 0)
-            return false;
-        if (!emptyKey && *key == UINT_MAX && text && length == 2 && std::memcmp(text, "-1", 2) == 0)
-        {
-            emptyKey = key;
-            emptyLabel = label;
-        }
-    }
-    if (emptyKey)
-    {
-        assign(emptyLabel, kCancelReelPrompt);
-        *emptyKey = cancelReelKey;
-    }
+    if (const auto* api = ControlsApi())
+        api->prompt(kCancelReel, kCancelReelPrompt);
     return false;
 }
 

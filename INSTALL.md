@@ -14,7 +14,7 @@ Requires Just Cause 2 for Steam, Win32 executable 1.0.0.2, and a Win32 ASI loade
 
 **Retract Tether** defaults to **B**. Hold it to shorten the tether from both ends. If one end is fixed, the free end moves toward it. A stalled tether strains and snaps if you keep holding. Rebind both tether actions below **Grappling Hook** in **Settings > Controls > Key Mapping > General**.
 
-**Cancel Reel** uses **Crouch** (**Left Ctrl** by default). Press it when the prompt appears to release Rico's grapple. Rebind Crouch in **Key Mapping**. The prompt works on standalone installs.
+**Cancel Reel** uses **Crouch** (**Left Ctrl** by default). Press it during a reel to release Rico's grapple. Rebind Crouch in **Key Mapping**. The prompt requires Asset Composition 0.3.0 or newer.
 
 ## Tether Settings
 
@@ -62,10 +62,10 @@ Load a save from the main menu. If diagnostics are enabled, check that the log r
 13. Restart with `InitialTug=0` and attach a vehicle to a wall. The second anchor should join without a lurch. Drive away until the rope runs out of slack.
 14. Try lower speed and strength settings. Check that retraction takes longer and pulls more gently.
 15. Bind a tether action and a contextual interaction to the same key. With a completed tether active, press the key at the interaction prompt, then away from the prompt. Check that the first press performs the interaction and the second uses the tether action. Repeat for both tether actions.
-16. Start a regular grapple reel with a completed tether active. Check that Cancel Reel appears and Left Ctrl releases Rico's grapple. Check that the completed tether stays connected and the prompt clears. Repeat with a moving target and while reeling from a wall.
+16. Start a regular grapple reel with a completed tether active. Check that Left Ctrl releases Rico's grapple and the completed tether stays connected. Repeat with a moving target and while reeling from a wall.
 17. Cancel while the parachute is pulling Rico toward an anchor, then repeat after pressing Reel In. With Parachute Improvements, repeat with Rope Swing enabled.
 18. Install Wingsuit 1.0.5 or newer. Grapple a fixed anchor during flight and cancel the reel. Check that the wingsuit stays deployed and the cable stays detached.
-19. Rebind Crouch and check the new key on the prompt and in flight. Restart with `CancelReel=0` or choose Disabled in the FOMOD and check that the mod's prompt disappears.
+19. Rebind Crouch. With Asset Composition, check that Cancel Reel shows the new key and clears on release. Without the framework, check that the new key works without a prompt. Restart with `CancelReel=0` or choose Disabled in the FOMOD and check that the mod's reel cancel and prompt are disabled.
 
 With diagnostics enabled, copy the log before restarting. The next launch with logging enabled rewrites it.
 
