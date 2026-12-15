@@ -30,6 +30,8 @@ Existing profiles without a Retract Tether binding get **B** if that key is free
 
 # Compatibility
 
+Use Independent Tether 2.0.13 or newer with the standalone Wingsuit to keep fixed grapples attached through flight. Parachute Improvements retains its existing Tether integration, supported from Tether 2.0.12.
+
 The manifest at `JC2AssetComposition/mods/independent-tether.jc2mod.json` adds both rows and their default bindings at runtime. Use the same game-relative paths when installing through a mod manager. The reel audio comes from the installed Steam archive.
 
 Older Tether releases installed `dropzone/gui/frontend.blz` and `dropzone/Settings/keymap_keyboard.bin`. Some previews used `frontend.bl` or `frontend.agui`. Remove the copies installed by Tether. Keep other mods' overrides installed. Asset Composition can use supported full-file overrides as the base and logs unsupported layouts in `JC2AssetComposition.log`. The standalone 2.0.8 package uses loose overrides if you play without the framework.

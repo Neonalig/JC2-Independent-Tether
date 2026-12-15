@@ -1040,19 +1040,23 @@ void ReplayHookHit(const jc2::Player& player)
         wallReelStarted.store(0);
         return;
     }
-    const auto momentum = GetModuleHandleW(L"JC2ParachuteMomentumFix.asi");
+    const auto parachute = GetModuleHandleW(L"JC2ParachuteMomentumFix.asi");
+    const auto wingsuit = GetModuleHandleW(L"JC2Wingsuit.asi");
     using KeepPivot = bool(__cdecl*)(const void*, const void*, const void*);
-    const auto keepPivot = momentum
-        ? reinterpret_cast<KeepPivot>(GetProcAddress(momentum, "JC2WingsuitKeepsGrapplePivot")) : nullptr;
-    if (keepPivot && keepPivot(player.character, player.device, wire))
+    const auto keepsWingPivot = [&](HMODULE module) {
+        const auto query = module
+            ? reinterpret_cast<KeepPivot>(GetProcAddress(module, "JC2WingsuitKeepsGrapplePivot")) : nullptr;
+        return query && query(player.character, player.device, wire);
+    };
+    if (keepsWingPivot(wingsuit) || keepsWingPivot(parachute))
     {
         wallReelStarted.store(0);
         Log("Grapple released. Leaving the fixed wire attached for wingsuit flight.\r\n");
         return;
     }
 
-    const auto keepRope = momentum
-        ? reinterpret_cast<KeepPivot>(GetProcAddress(momentum, "JC2ParachuteKeepsGrapplePivot")) : nullptr;
+    const auto keepRope = parachute
+        ? reinterpret_cast<KeepPivot>(GetProcAddress(parachute, "JC2ParachuteKeepsGrapplePivot")) : nullptr;
     if (keepRope && keepRope(player.character, player.device, wire))
     {
         wallReelStarted.store(0);
