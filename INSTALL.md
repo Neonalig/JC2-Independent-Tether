@@ -1,16 +1,16 @@
 # Install
 
-Requires Just Cause 2 for Steam, Win32 executable 1.0.0.2, a Win32 ASI loader that calls `InitializeASI`, and JC2 Asset Composition 0.1.0 preview or compatible.
+Requires Just Cause 2 for Steam, Win32 executable 1.0.0.2, and a Win32 ASI loader that calls `InitializeASI`. Asset Composition is optional for the Key Mapping entries.
 
 1. Exit Just Cause 2.
-2. Install JC2 Asset Composition and create an empty `JC2AssetComposition/compose.enabled` file if composition is disabled.
-3. Install the ZIP in Vortex or extract the game files beside `JustCause2.exe`. For manual installation, you can skip the `fomod` folder. Back up your existing `JC2IndependentTether.ini` to preserve custom settings.
+2. To add the Key Mapping entries, install and enable JC2 Asset Composition.
+3. Install the ZIP in Vortex or extract the game files beside `JustCause2.exe`. Choose **Standalone** for the default keys without the Controls entries. For a manual install you can skip `fomod` and omit the Tether manifest if you play without Asset Composition. Back up your existing `JC2IndependentTether.ini` to preserve custom settings.
 4. If you are upgrading from an older Tether release, remove the loose frontend and keyboard-map files installed by Tether. See Compatibility below.
-5. Start the game and check for both tether actions under **Settings > Controls > Key Mapping > General**.
+5. Start the game. With Asset Composition enabled, check for both tether actions under **Settings > Controls > Key Mapping > General**.
 
 # Controls
 
-**Release Tether** defaults to **V** in the stock keyboard map. It releases the completed tether while Rico keeps his player grapple.
+**Release Tether** defaults to **V**. It releases the completed tether while Rico keeps his player grapple.
 
 **Retract Tether** defaults to **B**. Hold it to shorten the tether from both ends. If one end is fixed, the free end moves toward it. A stalled tether strains and snaps if you keep holding. Rebind both tether actions below **Grappling Hook** in **Settings > Controls > Key Mapping > General**.
 
@@ -26,7 +26,7 @@ Edit `[Tether]` in `JC2IndependentTether.ini` and restart JC2.
 | `InitialTug` | `1` | Set to `0` to skip the stock impulse on props and vehicles when a dual tether joins. The rope pulls at full extension or when you retract it. |
 | `Logging` | `0` | Set to `1` to create `JC2IndependentTether.log` on the next launch. |
 
-Existing profiles without a Retract Tether binding get **B** if that key is free. Choose a different key in **General** if B is already in use.
+Existing profiles keep their bindings. The defaults use **V** and **B** if the keys are free. If either key is taken, use Asset Composition to bind the action in **General**.
 
 # Compatibility
 

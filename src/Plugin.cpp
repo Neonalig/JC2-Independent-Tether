@@ -211,15 +211,39 @@ int BindingCount(const KeyBinding* begin, const KeyBinding* end)
     return static_cast<int>((last - first) / sizeof(KeyBinding));
 }
 
-void SeedRetractBinding()
+bool AddTetherBinding(void* bindings, KeyBinding fallback, const char* occupied)
+{
+    const auto* begin = Field<const KeyBinding*>(bindings, 4);
+    const auto* end = Field<const KeyBinding*>(bindings, 8);
+    const int count = BindingCount(begin, end);
+    if (!count || count == 1024)
+        return false;
+
+    bool keyUsed = false;
+    for (auto* binding = begin; binding != end; ++binding)
+    {
+        if (binding->action == fallback.action)
+            return false;
+        keyUsed |= binding->key == fallback.key;
+    }
+    if (keyUsed)
+    {
+        Log(occupied);
+        return false;
+    }
+
+    using Append = void(__thiscall*)(void*, const KeyBinding*);
+    reinterpret_cast<Append>(Address(0x982820))(bindings, &fallback);
+    return BindingCount(Field<const KeyBinding*>(bindings, 4), Field<const KeyBinding*>(bindings, 8)) == count + 1;
+}
+
+void SeedTetherBindings()
 {
     auto* devices = Field<BYTE*>(Address(0x1196074));
     if (!devices)
         return;
     auto* bindings = devices + 0x168;
-    const auto* begin = Field<const KeyBinding*>(bindings, 4);
-    const auto* end = Field<const KeyBinding*>(bindings, 8);
-    const int count = BindingCount(begin, end);
+    const int count = BindingCount(Field<const KeyBinding*>(bindings, 4), Field<const KeyBinding*>(bindings, 8));
     if (!count || count == 1024)
         return;
 
@@ -227,38 +251,32 @@ void SeedRetractBinding()
     if (InterlockedExchange(&considered, 1))
         return;
 
-    constexpr KeyBinding fallback{1, kRetractTetherAction}; // B in the game's keyboard table.
-    for (auto* binding = begin; binding != end; ++binding)
-    {
-        if (binding->action == fallback.action)
-            return;
-        if (binding->key == fallback.key)
-        {
-            Log("B is already bound in this profile. Retract Tether needs a binding in Controls.\r\n");
-            return;
-        }
-    }
-    using Append = void(__thiscall*)(void*, const KeyBinding*);
-    using Sort = void(__cdecl*)(const KeyBinding*, const KeyBinding*, int);
-    reinterpret_cast<Append>(Address(0x982820))(bindings, &fallback);
-    begin = Field<const KeyBinding*>(bindings, 4);
-    end = Field<const KeyBinding*>(bindings, 8);
-    const int updatedCount = BindingCount(begin, end);
-    if (updatedCount != count + 1)
+    const bool releaseAdded = AddTetherBinding(bindings, {'V' - 'A', kReleaseTetherAction},
+        "V is already bound in this profile. Use Asset Composition to bind Release Tether.\r\n");
+    const bool retractAdded = retractionEnabled && AddTetherBinding(bindings, {'B' - 'A', kRetractTetherAction},
+        "B is already bound in this profile. Use Asset Composition to bind Retract Tether.\r\n");
+    if (!releaseAdded && !retractAdded)
         return;
-    reinterpret_cast<Sort>(Address(0x548e60))(begin, end, updatedCount);
+
+    using Sort = void(__cdecl*)(const KeyBinding*, const KeyBinding*, int);
+    const auto* begin = Field<const KeyBinding*>(bindings, 4);
+    const auto* end = Field<const KeyBinding*>(bindings, 8);
+    reinterpret_cast<Sort>(Address(0x548e60))(begin, end, BindingCount(begin, end));
     if (auto* events = Field<void*>(Address(0x118fb78)))
     {
         using Send = void(__thiscall*)(void*, const void*, const void*);
         reinterpret_cast<Send>(Address(0x976f60))(events, Address(0xe43864), Address(0xe4409c));
     }
-    Log("Added the default B binding for Retract Tether to this session.\r\n");
+    if (releaseAdded)
+        Log("Added the default V binding for Release Tether to this session.\r\n");
+    if (retractAdded)
+        Log("Added the default B binding for Retract Tether to this session.\r\n");
 }
 
-const char* __fastcall RetractKeyLabel(void* ui, void*, const char* action)
+const char* __fastcall TetherKeyLabel(void* ui, void*, const char* action)
 {
-    if (action && std::strcmp(action, "DEC_GRAPPLE_DISTANCE") == 0)
-        SeedRetractBinding();
+    if (action && (std::strcmp(action, "DEC_GRAPPLE_DISTANCE") == 0 || std::strcmp(action, "DETACH_GRAPPLE") == 0))
+        SeedTetherBindings();
     using GetKeyLabel = const char*(__thiscall*)(void*, const char*);
     return reinterpret_cast<GetKeyLabel>(Address(0x621080))(ui, action);
 }
@@ -1575,13 +1593,15 @@ void __fastcall UpdateAim(void* controller, void*)
              parkedAnchor.wire != replayWire.load() && parkedAnchor.wire != deferredWire.load())))
             DestroyParkedAnchor();
         auto* input = TetherInput(owner);
+        const bool onGameThread = GetCurrentThreadId() ==
+            static_cast<DWORD>(InterlockedCompareExchange(&gameThread, 0, 0));
+        if (onGameThread)
+            SeedTetherBindings();
         const bool detachPressed = InputPhase(input, kReleaseTetherAction) == 2;
         if (detachPressed)
             pendingRelease.store(player.device);
-        if (retractionEnabled && GetCurrentThreadId() ==
-            static_cast<DWORD>(InterlockedCompareExchange(&gameThread, 0, 0)))
+        if (retractionEnabled && onGameThread)
         {
-            SeedRetractBinding();
             const auto phase = InputPhase(input, kRetractTetherAction);
             SelectRetraction(player, !detachPressed && (phase == 2 || phase == 3));
             if (!jc2::PlayRetractionAudio(TetherSoundSystem(), Field<Point>(owner, 0x18c), retractSound.load(),
@@ -1672,7 +1692,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     }
 
     Log("Independent Tether " JC2_TETHER_VERSION ": waiting for a live player controller.\r\n");
-    if (!RedirectCall(0xa3739f, 0x621080, reinterpret_cast<const void*>(&RetractKeyLabel)))
+    if (!RedirectCall(0xa3739f, 0x621080, reinterpret_cast<const void*>(&TetherKeyLabel)))
         Log("The Controls default binding hook was unavailable.\r\n");
     if (!initialTug)
         Log("The stock initial tug is disabled for non-character anchors.\r\n");
