@@ -4,6 +4,8 @@
 
 For the Win32 Steam executable 1.0.0.2. Hold Grapple to mark the first anchor. Release with a second anchor to tether the pair, or release into empty space to grapple Rico to the first anchor. A successful new tether replaces the previous one. Hold Retract Tether to pull a completed pair together. Both tether actions are rebindable in Key Mapping.
 
+Press Crouch (Left Ctrl by default) when Cancel Reel appears to release Rico's grapple during a reel. Supports regular grapples, parachute reels, and Wingsuit 1.0.5 or newer.
+
 The ASI attaches its grapple callbacks on the first update of a live player controller. Gameplay hooks install through the game's callback tables. The stock hook projectile can land while Grapple is held. Its reel events wait for release. With two anchors, the stock dual-hook action handles the second shot and completes the tether. The optional initial-tug setting adjusts the grapple device's impulse while the second anchor attaches.
 
 See [installation, controls, and compatibility](INSTALL.md).

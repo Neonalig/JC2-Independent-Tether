@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cwchar>
 #include <cstring>
+#include <iterator>
 #include <limits>
 
 namespace
@@ -30,6 +31,16 @@ constexpr std::uint32_t kFire = 0x79dcb0;
 constexpr std::uint32_t kImpact = 0x63f150;
 constexpr unsigned kRetractTetherAction = 0x4f;
 constexpr unsigned kReleaseTetherAction = 0x50;
+constexpr unsigned kCrouchAction = 0x24;
+constexpr unsigned kLeftControlKey = 53;
+constexpr char kCancelReelPrompt[] = "Cancel Reel";
+constexpr std::uint32_t kReelStates[]{
+    0x1196a5c, // S_REEL_START
+    0x11967c4, // S_REEL_FLIGHT
+    0x1196660, // S_REEL_TO_SO
+    0x1196f38, // S_STUNT_REEL_FLIGHT
+    0x1196a68, // S_LADDER_REEL_TO_LADDER
+};
 
 using NativeAim = void(__thiscall*)(void*);
 using NativeCanFire = bool(__thiscall*)(void*, const void*);
@@ -41,12 +52,18 @@ using NativeEvent = bool(__thiscall*)(void*, const void*);
 using NativeInput = const void*(__thiscall*)(void*, unsigned);
 using CharacterEvent = bool(__thiscall*)(const void*, const void*, unsigned);
 using NativeAnimationEvent = void(__thiscall*)(void*, const void*, const void*);
+using ReleaseWire = void(__thiscall*)(void*);
+using KeepPivot = bool(__cdecl*)(const void*, const void*, const void*);
 
 BYTE* image;
 HANDLE logFile = INVALID_HANDLE_VALUE;
 bool loggingEnabled = false;
 bool retractionEnabled = true;
+bool cancelReelEnabled = true;
 bool initialTug = true;
+bool cancelReelPressed;
+bool leftControlHeld;
+unsigned cancelReelKey = UINT_MAX;
 float retractSpeed = 12.0f;
 float retractStrength = 1.0f;
 volatile LONG initialized;
@@ -167,6 +184,7 @@ void LoadSettings()
     if (wcscpy_s(filename, capacity, L"JC2IndependentTether.ini") != 0)
         return;
     retractionEnabled = GetPrivateProfileIntW(L"Tether", L"Retraction", 1, path) != 0;
+    cancelReelEnabled = GetPrivateProfileIntW(L"Tether", L"CancelReel", 1, path) != 0;
     initialTug = GetPrivateProfileIntW(L"Tether", L"InitialTug", 1, path) != 0;
     retractSpeed = ReadTetherFloat(path, L"RetractionSpeed", 12.0f, 0.25f, 40.0f);
     retractStrength = ReadTetherFloat(path, L"RetractionStrength", 1.0f, 0.1f, 4.0f);
@@ -277,7 +295,16 @@ void SeedTetherBindings()
         Log("Added the default B binding for Retract Tether to this session.\r\n");
 }
 
-bool HudUsesKey(const BYTE* buttons, unsigned key)
+const char* HudLabel(const BYTE* label, unsigned& length)
+{
+    length = Field<unsigned>(label, 0x14);
+    const auto capacity = Field<unsigned>(label, 0x18);
+    if (!length || capacity < 15 || length > capacity)
+        return nullptr;
+    return capacity == 15 ? reinterpret_cast<const char*>(label + 4) : Field<const char*>(label, 4);
+}
+
+bool HudUsesKey(const BYTE* buttons, unsigned key, const char* ignore = nullptr)
 {
     // The HUD draws the published buffer while gameplay fills the other buffer.
     for (unsigned slot = 0; slot < 6; ++slot)
@@ -287,13 +314,10 @@ bool HudUsesKey(const BYTE* buttons, unsigned key)
             if (Field<unsigned>(buttons, 0x10 + slot * 8 + buffer * 4) != key)
                 continue;
             const auto* label = buttons + 0x70 + slot * 0x38 + buffer * 0x1c;
-            const auto length = Field<unsigned>(label, 0x14);
-            const auto capacity = Field<unsigned>(label, 0x18);
-            if (!length || capacity < 15 || length > capacity)
-                continue;
-            const auto* text = capacity == 15 ? reinterpret_cast<const char*>(label + 4)
-                                              : Field<const char*>(label, 4);
-            if (text && !(length == 2 && std::memcmp(text, "-1", 2) == 0))
+            unsigned length;
+            const auto* text = HudLabel(label, length);
+            if (text && !(length == 2 && std::memcmp(text, "-1", 2) == 0) &&
+                !(ignore && length == std::strlen(ignore) && std::memcmp(text, ignore, length) == 0))
                 return true;
         }
     }
@@ -563,6 +587,7 @@ public:
 
     WireScope(const WireScope&) = delete;
     WireScope& operator=(const WireScope&) = delete;
+    bool Acquired() const { return device != nullptr; }
 
 private:
     void* device{};
@@ -904,6 +929,17 @@ bool IsWallGrip(const void* character)
            movement == Field<unsigned>(Address(0x1196e08));
 }
 
+bool FlightKeepsPivot(HMODULE module, const char* name, const jc2::Player& player, const void* wire)
+{
+    const auto query = module ? reinterpret_cast<KeepPivot>(GetProcAddress(module, name)) : nullptr;
+    return query && query(player.character, player.device, wire);
+}
+
+bool WingsuitKeepsPivot(const jc2::Player& player, const void* wire)
+{
+    return FlightKeepsPivot(GetModuleHandleW(L"JC2Wingsuit.asi"), "JC2WingsuitKeepsGrapplePivot", player, wire);
+}
+
 void __fastcall AnimationEvent(void* observer, void*, const void* event, const void* context)
 {
     const auto native = reinterpret_cast<NativeAnimationEvent>(nextAnimationEvent);
@@ -1112,23 +1148,15 @@ void ReplayHookHit(const jc2::Player& player)
         return;
     }
     const auto parachute = GetModuleHandleW(L"JC2ParachuteMomentumFix.asi");
-    const auto wingsuit = GetModuleHandleW(L"JC2Wingsuit.asi");
-    using KeepPivot = bool(__cdecl*)(const void*, const void*, const void*);
-    const auto keepsWingPivot = [&](HMODULE module) {
-        const auto query = module
-            ? reinterpret_cast<KeepPivot>(GetProcAddress(module, "JC2WingsuitKeepsGrapplePivot")) : nullptr;
-        return query && query(player.character, player.device, wire);
-    };
-    if (keepsWingPivot(wingsuit) || keepsWingPivot(parachute))
+    if (WingsuitKeepsPivot(player, wire) ||
+        FlightKeepsPivot(parachute, "JC2WingsuitKeepsGrapplePivot", player, wire))
     {
         wallReelStarted.store(0);
         Log("Grapple released. Leaving the fixed wire attached for wingsuit flight.\r\n");
         return;
     }
 
-    const auto keepRope = parachute
-        ? reinterpret_cast<KeepPivot>(GetProcAddress(parachute, "JC2ParachuteKeepsGrapplePivot")) : nullptr;
-    if (keepRope && keepRope(player.character, player.device, wire))
+    if (FlightKeepsPivot(parachute, "JC2ParachuteKeepsGrapplePivot", player, wire))
     {
         wallReelStarted.store(0);
         Log("Grapple released. Leaving the fixed wire attached for parachute rope grappling.\r\n");
@@ -1240,11 +1268,110 @@ void* TetherInput(const void* character)
     if (!entry || Field<const void*>(entry, 0x48) != character)
         return nullptr;
     const auto* input = Field<const void*>(entry, 0x188);
-    const auto* devices = Field<const void*>(Address(0x1196074));
+    const auto* devices = Field<const void*>(Address(kInputDevices));
     if (!input || !devices)
         return nullptr;
     const auto context = Field<unsigned>(devices, 0x164);
     return context != 2 && context != 3 ? Field<void*>(input, 4) : nullptr;
+}
+
+unsigned CrouchKey()
+{
+    const auto* devices = Field<const void*>(Address(kInputDevices));
+    const auto* begin = devices ? Field<const KeyBinding*>(devices, 0x16c) : nullptr;
+    const auto* end = devices ? Field<const KeyBinding*>(devices, 0x170) : nullptr;
+    const auto count = BindingCount(begin, end);
+    for (int index = 0; index < count; ++index)
+    {
+        if (begin[index].action == kCrouchAction)
+            return begin[index].key;
+    }
+    return kLeftControlKey;
+}
+
+void SampleReelCancel(void* input)
+{
+    const bool held = (GetAsyncKeyState(VK_LCONTROL) & 0x8000) != 0;
+    const bool pressed = held && !leftControlHeld;
+    leftControlHeld = held;
+    cancelReelPressed = false;
+    cancelReelKey = UINT_MAX;
+    DWORD foregroundProcess = 0;
+    if (!input || !GetWindowThreadProcessId(GetForegroundWindow(), &foregroundProcess) ||
+        foregroundProcess != GetCurrentProcessId())
+        return;
+
+    cancelReelKey = CrouchKey();
+    cancelReelPressed = InputPhase(input, kCrouchAction) == 2 || (cancelReelKey == kLeftControlKey && pressed);
+}
+
+bool WantsReelCancel()
+{
+    using AssignString = void*(__thiscall*)(void*, const char*);
+    auto* hud = Field<BYTE*>(Address(kHudManager));
+    auto* buttons = hud ? hud + 0x1c0 : nullptr;
+    const auto assign = Field<AssignString>(Address(0xd93264));
+    if (cancelReelKey == UINT_MAX || (buttons && HudUsesKey(buttons, cancelReelKey, kCancelReelPrompt)))
+        return false;
+    if (cancelReelPressed)
+    {
+        cancelReelPressed = false;
+        return true;
+    }
+    if (!buttons || !assign)
+        return false;
+
+    const auto buffer = buttons[0] & 1;
+    unsigned* emptyKey = nullptr;
+    BYTE* emptyLabel = nullptr;
+    for (unsigned slot = 0; slot < 6; ++slot)
+    {
+        auto* key = reinterpret_cast<unsigned*>(buttons + 0x10 + slot * 8 + buffer * 4);
+        auto* label = buttons + 0x70 + slot * 0x38 + buffer * 0x1c;
+        unsigned length;
+        const auto* text = HudLabel(label, length);
+        if (*key == cancelReelKey && text && length == sizeof(kCancelReelPrompt) - 1 &&
+            std::memcmp(text, kCancelReelPrompt, length) == 0)
+            return false;
+        if (!emptyKey && *key == UINT_MAX && text && length == 2 && std::memcmp(text, "-1", 2) == 0)
+        {
+            emptyKey = key;
+            emptyLabel = label;
+        }
+    }
+    if (emptyKey)
+    {
+        assign(emptyLabel, kCancelReelPrompt);
+        *emptyKey = cancelReelKey;
+    }
+    return false;
+}
+
+bool CanCancelPlayerWire(const jc2::Player& player, const jc2::Wire* wire)
+{
+    return wire && wire->vtable == Address(kWireVtable) && wire->IsLivePair() &&
+           wire != deferredWire.load() && wire != dualShotWire.load() && wire != parkedAnchor.wire &&
+           !IsCompletedPair(ReadWireList(player.device), wire);
+}
+
+void UpdateNativeReelCancel(const jc2::Player& player)
+{
+    if (cancelReelKey == UINT_MAX || !Field<const void*>(player.character, 0x48c))
+        return;
+    const auto* wire = static_cast<const jc2::Wire*>(ActiveWire(player.device));
+    if (!CanCancelPlayerWire(player, wire) || WingsuitKeepsPivot(player, wire))
+        return;
+
+    const unsigned movement = MovementState(player.character);
+    const bool reeling = std::any_of(std::begin(kReelStates), std::end(kReelStates),
+        [movement](std::uint32_t state) { return movement == Field<unsigned>(Address(state)); });
+    using InParachute = bool(__thiscall*)(const void*);
+    const bool canopy = reinterpret_cast<InParachute>(Address(0x76fc30))(player.character);
+    if ((reeling || canopy) && WantsReelCancel())
+    {
+        reinterpret_cast<ReleaseWire>(Address(0x7504b0))(player.device);
+        Log(canopy ? "Cancelled the parachute grapple reel.\r\n" : "Cancelled the native grapple reel.\r\n");
+    }
 }
 
 void SelectRetraction(const jc2::Player& player, bool held)
@@ -1649,7 +1776,11 @@ void __fastcall UpdateAim(void* controller, void*)
         const bool onGameThread = GetCurrentThreadId() ==
             static_cast<DWORD>(InterlockedCompareExchange(&gameThread, 0, 0));
         if (onGameThread)
+        {
             SeedTetherBindings();
+            if (cancelReelEnabled)
+                SampleReelCancel(input);
+        }
         const bool detachPressed = InputPhase(input, kReleaseTetherAction) == 2;
         const bool releaseBlocked = detachPressed && InteractionUsesTetherKey(kReleaseTetherAction);
         if (releaseBlocked)
@@ -1677,6 +1808,9 @@ void __fastcall UpdateAim(void* controller, void*)
         }
     }
     const WireScope scope(player, owner, ScopeKind::Aim);
+    if (cancelReelEnabled && scope.Acquired() && !localImpactRunning.load() &&
+        GetCurrentThreadId() == static_cast<DWORD>(InterlockedCompareExchange(&gameThread, 0, 0)))
+        UpdateNativeReelCancel(player);
     nativeAim(controller);
     if (player.device && owner == player.character)
         UpdateWirePreview(player);
@@ -1719,6 +1853,22 @@ DWORD WINAPI WaitForPlayer(void*)
 }
 }
 
+extern "C" __declspec(dllexport) bool __cdecl JC2WantsWingsuitReelCancel(const void* owner, const void* device,
+                                                                       const void* wire)
+{
+    if (!cancelReelEnabled || !wire || !device ||
+        GetCurrentThreadId() != static_cast<DWORD>(InterlockedCompareExchange(&gameThread, 0, 0)))
+        return false;
+
+    const auto player = LocalPlayer();
+    if (player.character != owner || player.device != device || ActiveWire(device) != wire ||
+        !CanCancelPlayerWire(player, static_cast<const jc2::Wire*>(wire)) || !WantsReelCancel())
+        return false;
+
+    Log("Cancelled the wingsuit grapple reel.\r\n");
+    return true;
+}
+
 extern "C" __declspec(dllexport) bool __cdecl JC2ReleasePivotKeepingPose(const void* owner, void* device,
                                                                          const void* wire)
 {
@@ -1731,9 +1881,8 @@ extern "C" __declspec(dllexport) bool __cdecl JC2ReleasePivotKeepingPose(const v
         return false;
 
     // Keep native cable, sound and device cleanup. Only the synchronous detach events need filtering.
-    using Release = void(__thiscall*)(void*);
     pivotReleaseOwner = owner;
-    reinterpret_cast<Release>(Address(0x7504b0))(device);
+    reinterpret_cast<ReleaseWire>(Address(0x7504b0))(device);
     pivotReleaseOwner = nullptr;
     return true;
 }
@@ -1757,6 +1906,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     if (!initialTug)
         Log("The stock initial tug is disabled for non-character anchors.\r\n");
     Log(retractionEnabled ? "Tether retraction is enabled.\r\n" : "Tether retraction is disabled in the INI.\r\n");
+    Log(cancelReelEnabled ? "Cancel Reel uses the Crouch binding.\r\n" : "Cancel Reel is disabled in the INI.\r\n");
     const HANDLE worker = CreateThread(nullptr, 0, WaitForPlayer, nullptr, 0, nullptr);
     if (worker)
         CloseHandle(worker);
