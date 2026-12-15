@@ -1051,6 +1051,15 @@ void ReplayHookHit(const jc2::Player& player)
         return;
     }
 
+    const auto keepRope = momentum
+        ? reinterpret_cast<KeepPivot>(GetProcAddress(momentum, "JC2ParachuteKeepsGrapplePivot")) : nullptr;
+    if (keepRope && keepRope(player.character, player.device, wire))
+    {
+        wallReelStarted.store(0);
+        Log("Grapple released. Leaving the fixed wire attached for parachute rope grappling.\r\n");
+        return;
+    }
+
     const auto started = wallReelStarted.load();
     const auto movement = MovementState(player.character);
     using InWallState = bool(__thiscall*)(const void*);
@@ -1080,7 +1089,13 @@ void ReplayHookHit(const jc2::Player& player)
         }
     }
     wallReelStarted.store(0);
-    Log("Grapple released. The movement layer rejected the native reel.\r\n");
+    if (loggingEnabled)
+    {
+        char message[112];
+        std::snprintf(message, sizeof(message), "Grapple released. Movement state %08X rejected the native reel.\r\n",
+                      movement);
+        Log(message);
+    }
 }
 
 bool DispatchHookEvent(void* layer, const void* event, void* next)
