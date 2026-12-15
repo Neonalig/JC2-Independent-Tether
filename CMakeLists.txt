@@ -17,6 +17,7 @@ target_link_options(JC2IndependentTether PRIVATE "/PDBALTPATH:JC2IndependentTeth
 set_target_properties(JC2IndependentTether PROPERTIES SUFFIX ".asi")
 install(TARGETS JC2IndependentTether LIBRARY DESTINATION .)
 install(FILES INSTALL.md JC2IndependentTether.ini DESTINATION .)
+install(FILES LICENSE DESTINATION . RENAME JC2IndependentTether-License.txt)
 install(FILES independent-tether.jc2mod.json DESTINATION JC2AssetComposition/mods)
 
 include(CTest)

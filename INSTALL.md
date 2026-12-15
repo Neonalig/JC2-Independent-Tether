@@ -4,7 +4,7 @@ Requires Just Cause 2 for Steam, Win32 executable 1.0.0.2, a Win32 ASI loader th
 
 1. Exit Just Cause 2.
 2. Install JC2 Asset Composition and create an empty `JC2AssetComposition/compose.enabled` file if composition is disabled.
-3. Extract this preview into the game folder. Keep your existing `JC2IndependentTether.ini` to preserve custom settings.
+3. Install the ZIP in Vortex or extract the game files beside `JustCause2.exe`. For manual installation, you can skip the `fomod` folder. Back up your existing `JC2IndependentTether.ini` to preserve custom settings.
 4. If you are upgrading from an older Tether release, remove the loose frontend and keyboard-map files installed by Tether. See Compatibility below.
 5. Start the game and check for both tether actions under **Settings > Controls > Key Mapping > General**.
 
