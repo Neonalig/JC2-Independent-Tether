@@ -65,7 +65,8 @@ Load a save from the main menu. If diagnostics are enabled, check that the log r
 16. Start a regular grapple reel with a completed tether active. Check that Left Ctrl releases Rico's grapple and the completed tether stays connected. Repeat with a moving target and while reeling from a wall.
 17. Cancel while the parachute is pulling Rico toward an anchor, then repeat after pressing Reel In. With Parachute Improvements, repeat with Rope Swing enabled.
 18. Install Wingsuit 1.0.5 or newer. Grapple a fixed anchor during flight and cancel the reel. Check that the wingsuit stays deployed and the cable stays detached.
-19. Rebind Crouch. Check that Cancel Reel shows the new key and clears on release. Restart with `CancelReel=0` or choose Disabled in the FOMOD and check that the mod's reel cancel and prompt are disabled.
+19. With Falling Control 1.0.3 or newer and Speed Based Entry enabled, cancel a roof grapple. Check for an upright drop and normal landing.
+20. Rebind Crouch. Check that Cancel Reel shows the new key and clears on release. Restart with `CancelReel=0` or choose Disabled in the FOMOD and check that the mod's reel cancel and prompt are disabled.
 
 With diagnostics enabled, copy the log before restarting. The next launch with logging enabled rewrites it.
 

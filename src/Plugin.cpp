@@ -1199,22 +1199,67 @@ bool CanCancelPlayerWire(const jc2::Player& player, const jc2::Wire* wire)
            !IsCompletedPair(ReadWireList(player.device), wire);
 }
 
+bool IsReeling(unsigned movement)
+{
+    return std::any_of(std::begin(kReelStates), std::end(kReelStates),
+        [movement](std::uint32_t state) { return movement == Field<unsigned>(Address(state)); });
+}
+
+// ReleaseWire may leave the reel state active until the next movement update.
+struct ReelDrop
+{
+    const void* owner{};
+    const void* wire{};
+    DWORD started{};
+
+    void Update(const jc2::Player& player)
+    {
+        if (!owner)
+            return;
+        const auto* active = ActiveWire(player.device);
+        if (player.character != owner || GetTickCount() - started > 350 || (active && active != wire) ||
+            !Field<const void*>(owner, 0x48c))
+        {
+            owner = nullptr;
+            return;
+        }
+        const auto state = MovementState(owner);
+        if (IsReeling(state))
+            return;
+        owner = nullptr;
+        const auto falling = GetModuleHandleW(L"JC2FallingControl.asi");
+        using Resume = void(__cdecl*)(const void*);
+        const auto resume = falling ? reinterpret_cast<Resume>(GetProcAddress(falling, "JC2ResumeReelFall")) : nullptr;
+        char message[128];
+        std::snprintf(message, sizeof(message), "Reel release entered state %08X. Falling Control support %u.\r\n",
+                      state, resume ? 1u : 0u);
+        Log(message);
+        if (resume)
+            resume(player.character);
+    }
+};
+
 void UpdateNativeReelCancel(const jc2::Player& player)
 {
+    static ReelDrop drop;
+    drop.Update(player);
     if (cancelReelKey == UINT_MAX || !Field<const void*>(player.character, 0x48c))
         return;
     const auto* wire = static_cast<const jc2::Wire*>(ActiveWire(player.device));
     if (!CanCancelPlayerWire(player, wire) || WingsuitKeepsPivot(player, wire))
         return;
 
-    const unsigned movement = MovementState(player.character);
-    const bool reeling = std::any_of(std::begin(kReelStates), std::end(kReelStates),
-        [movement](std::uint32_t state) { return movement == Field<unsigned>(Address(state)); });
+    const bool reeling = IsReeling(MovementState(player.character));
     using InParachute = bool(__thiscall*)(const void*);
     const bool canopy = reinterpret_cast<InParachute>(Address(0x76fc30))(player.character);
     if ((reeling || canopy) && WantsReelCancel())
     {
         reinterpret_cast<ReleaseWire>(Address(0x7504b0))(player.device);
+        if (!canopy)
+        {
+            drop = {player.character, wire, GetTickCount()};
+            drop.Update(player);
+        }
         Log(canopy ? "Cancelled the parachute grapple reel.\r\n" : "Cancelled the native grapple reel.\r\n");
     }
 }
