@@ -48,3 +48,5 @@ Restore a stock archive modified by preview 0.1.9 with JC2 closed.
 ```powershell
 python tools/Build-NativeControls.py "<Just Cause 2 install directory>" --restore-archive
 ```
+
+Just Cause 2 © 2010 Square Enix Ltd. Developed by Avalanche Studios. All game assets, trademarks and other third-party materials belong to their respective owners. This unofficial project is not affiliated with or endorsed by Square Enix or Avalanche Studios.
