@@ -7,9 +7,9 @@
 
 namespace jc2
 {
-inline bool UseInitialTug(bool enabled, bool firstDamageable, bool secondDamageable)
+inline bool UseInitialTug(bool enabled, bool statueTug, bool firstStatue, bool secondStatue)
 {
-    return enabled || firstDamageable || secondDamageable;
+    return firstStatue || secondStatue ? statueTug : enabled;
 }
 
 inline Point TugImpulse(Point from, Point toward, float magnitude)
@@ -27,7 +27,8 @@ struct Retraction
     static constexpr float kMinimumLength = 0.65f;
     static constexpr float kRampTime = 1.75f;
     static constexpr float kSnapTime = 2.0f;
-    static constexpr float kTugInterval = 0.5f;
+    static constexpr float kTugInterval = 0.25f;
+    static constexpr float kFinalPulse = 8.0f;
 
     float elapsed{};
     float stalled{};
@@ -45,7 +46,9 @@ struct Retraction
     {
         elapsed += dt;
         const float speed = maxSpeed * std::min(1.0f / 3.0f + elapsed * 5.0f / 6.0f, 1.0f);
-        const float shorter = std::min(limit, std::max({kMinimumLength, distance - strength, limit - speed * dt}));
+        const float tension = strength * (1.0f + 2.0f * Strain());
+        const float shorter = std::min(limit, std::max({kMinimumLength, distance - tension, limit - speed * dt}));
+        const float previousStall = stalled;
         if (distance <= closestDistance - 0.06f)
         {
             closestDistance = distance;
@@ -61,18 +64,22 @@ struct Retraction
         }
         if (stalled == 0)
             nextTug = kTugInterval;
+        // Give the solver a final pull and a quarter second to respond before releasing the wire.
+        if (hasConstraint && stalled >= kRampTime && previousStall < kRampTime && distance > kMinimumLength)
+            return std::min(shorter, std::max(kMinimumLength, shorter - std::min(strength, 1.0f)));
         return shorter;
     }
 
     float Strain() const { return std::min(stalled / kRampTime, 1.0f); }
-    bool TakeTug(float distance)
+    float TakeTug(float distance)
     {
-        if (distance <= kMinimumLength || stalled < nextTug)
-            return false;
+        if (distance <= kMinimumLength || stalled < nextTug || nextTug > kRampTime)
+            return 0;
+        const float pulse = nextTug == kRampTime ? kFinalPulse : 2.0f * nextTug / kRampTime;
         nextTug += kTugInterval;
-        return true;
+        return pulse;
     }
 
-    bool ShouldSnap(bool damageable = false) const { return !damageable && stalled >= kSnapTime; }
+    bool ShouldSnap() const { return stalled >= kSnapTime; }
 };
 }

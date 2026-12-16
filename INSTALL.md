@@ -12,7 +12,7 @@ Requires Just Cause 2 for Steam, Win32 executable 1.0.0.2, and a Win32 ASI loade
 
 **Release Tether** defaults to **V**. It releases the completed tether while Rico keeps his player grapple.
 
-**Retract Tether** defaults to **B**. Hold it to shorten the tether from both ends. If one end is fixed, the free end moves toward it. A stalled tether strains and snaps if you keep holding. Rebind both tether actions below **Grappling Hook** in **Settings > Controls > Key Mapping > General**.
+Hold **Retract Tether** (B) to pull the anchors together. If the tether stalls, the pull builds to one strong tug. If neither end gives way, the tether snaps. Rebind both tether actions under **Settings > Controls > Key Mapping > General**.
 
 While gripping a wall or hanging, tap Grapple to jump and reel. Hold for 160 ms to place a tether.
 
@@ -28,7 +28,8 @@ Edit `[Tether]` in `JC2IndependentTether.ini` and restart JC2.
 | `CancelReel` | `1` | Set to `0` to disable Independent Tether's reel cancel and prompt. Also available in the FOMOD. |
 | `RetractionSpeed` | `12.0` | Maximum retraction speed in metres per second. Range 0.25 to 40. |
 | `RetractionStrength` | `1.0` | Pull strength multiplier. Lower values take up tension more gently. Range 0.1 to 4. |
-| `InitialTug` | `1` | Set to `0` to skip the initial pull on ordinary props and vehicles. Damageable objects keep the stock tug in both modes. |
+| `InitialTug` | `1` | Set to `0` to skip the initial pull on vehicles, props and other destructibles. Manual retraction still works. |
+| `StatueTug` | `0` | Baby Panay statues only. Choose Require Retraction (`0`) or Tug on Attach (`1`). Statues tug on attachment when retraction is disabled. |
 | `Logging` | `0` | Set to `1` to create `JC2IndependentTether.log` on the next launch. |
 
 Existing profiles keep their bindings. The defaults use **V** and **B** if the keys are free. If either key is taken, use Asset Composition to bind the action in **General**.
@@ -74,8 +75,11 @@ Load a save from the main menu. If diagnostics are enabled, check that the log r
 
 22. Tap Grapple (under 160 ms) from a wall to a roof, across to another wall and from beneath an awning. Check that the reel continues after the jump. Repeat with a completed tether.
 
-23. Tether the ground to the top of a Baby Panay statue and hold Retract Tether. Check that the statue falls and awards Chaos. Repeat in reverse order with another statue and test both Initial Tug settings. Check a vehicle tow and another pull-down object too.
+23. Choose Require Retraction. Tether a statue's head to the ground. Check that the statue stays upright until you hold Retract Tether, then falls and awards Chaos.
+24. Choose Tug on Attach and disable Initial Tug. Tether the ground to another statue. Check for an immediate pull. Try a different destructible and check that you can still pull it down manually.
 
 With diagnostics enabled, copy the log before restarting. The next launch with logging enabled rewrites it.
 
 To remove the mod, exit the game and remove `JC2IndependentTether.asi`, `JC2IndependentTether.ini`, and `JC2AssetComposition/mods/independent-tether.jc2mod.json`.
+
+Statue locations adapted from [JC2MapViewer 0.3.6](https://github.com/KarboniteKream/JC2MapViewer/tree/2829f03820fef5a613d9edb61419704f4c6d75a6/JC2Save), copyright 2010 DerPlaya78 and contributors. Coordinates converted to world space. LGPL 2.1 or later. See `JC2IndependentTether-MapViewer-License.txt`.

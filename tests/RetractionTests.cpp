@@ -1,4 +1,5 @@
 #include "Retraction.h"
+#include "Statues.h"
 
 int main()
 {
@@ -37,7 +38,7 @@ int main()
     limit = 10.0f;
     for (int i = 0; i < 45; ++i)
         limit = reel.Shorten(10.0f, limit, 0.05f, true);
-    if (limit != 9.0f || !reel.ShouldSnap())
+    if (!(limit >= 6.0f && limit < 6.1f) || !reel.ShouldSnap())
         return 5;
 
     reel.Begin(0.70f);
@@ -75,9 +76,14 @@ int main()
         return 8;
     for (bool enabled : {false, true})
     {
-        if (!jc2::UseInitialTug(enabled, true, false) || !jc2::UseInitialTug(enabled, false, true) ||
-            jc2::UseInitialTug(enabled, false, false) != enabled)
-            return 12;
+        for (bool statue : {false, true})
+        {
+            if (jc2::UseInitialTug(enabled, statue, true, false) != statue ||
+                jc2::UseInitialTug(enabled, statue, false, true) != statue ||
+                jc2::UseInitialTug(enabled, statue, true, true) != statue ||
+                jc2::UseInitialTug(enabled, statue, false, false) != enabled)
+                return 12;
+        }
     }
 
     const auto pull = jc2::TugImpulse({1, 2, 3}, {4, -2, 3}, 10);
@@ -88,24 +94,49 @@ int main()
 
     for (bool constrained : {false, true})
     {
-        reel.Begin(27.98f);
-        limit = 27.98f;
+        reel.Begin(26.26f);
+        limit = 26.26f;
         int tugs = 0;
+        float lastPulse = 0;
         for (int i = 0; i < 64; ++i)
         {
-            limit = reel.Shorten(27.98f, limit, 0.03125f, constrained);
-            if (reel.TakeTug(27.98f))
+            limit = reel.Shorten(26.26f, limit, 0.03125f, constrained);
+            const float pulse = reel.TakeTug(26.26f);
+            if (pulse > 0)
+            {
+                if (pulse <= lastPulse || reel.ShouldSnap() || reel.TakeTug(26.26f) != 0)
+                    return 17;
+                lastPulse = pulse;
                 ++tugs;
+            }
         }
-        if (tugs != 4 || reel.ShouldSnap(true) || !reel.ShouldSnap(false))
+        if (tugs != 7 || lastPulse != jc2::Retraction::kFinalPulse || !reel.ShouldSnap())
             return 14;
-        reel.Shorten(27, limit, 0.03125f, constrained);
-        if (reel.TakeTug(27) || reel.Strain() != 0)
+        reel.Shorten(26, limit, 0.03125f, constrained);
+        if (reel.TakeTug(26) || reel.Strain() != 0 || reel.ShouldSnap())
             return 15;
-        for (int i = 0; i < 16; ++i)
-            limit = reel.Shorten(27, limit, 0.03125f, constrained);
-        if (!reel.TakeTug(27))
+        for (int i = 0; i < 8; ++i)
+            limit = reel.Shorten(26, limit, 0.03125f, constrained);
+        if (!reel.TakeTug(26))
             return 16;
+    }
+    if (!jc2::AtStatue(-15731.25f, -2448.96f) || !jc2::AtStatue(-15680.69f, -2723.08f) ||
+        !jc2::AtStatue(-15051.19f, -1909.28f) || jc2::AtStatue(-15737.30f, -2478.40f))
+        return 18;
+    for (int fps : {20, 30, 60, 144})
+    {
+        reel.Begin(12);
+        limit = 12;
+        int bursts = 0;
+        for (int frame = 0; frame < fps * 2 && !reel.ShouldSnap(); ++frame)
+        {
+            const auto old = limit;
+            limit = reel.Shorten(12, limit, 1.0f / fps, true);
+            if (old - limit >= 0.95f)
+                ++bursts;
+        }
+        if (bursts != 1)
+            return 19;
     }
     return 0;
 }

@@ -6,6 +6,7 @@
 #include "Grip.h"
 #include "Retraction.h"
 #include "RetractionAudio.h"
+#include "Statues.h"
 #include "WireList.h"
 
 #include <Windows.h>
@@ -66,6 +67,7 @@ bool loggingEnabled = false;
 bool retractionEnabled = true;
 bool cancelReelEnabled = true;
 bool initialTug = true;
+bool statueTug{};
 bool cancelReelPressed;
 bool leftControlHeld;
 unsigned cancelReelKey = UINT_MAX;
@@ -178,6 +180,7 @@ void LoadSettings()
     retractionEnabled = GetPrivateProfileIntW(L"Tether", L"Retraction", 1, path) != 0;
     cancelReelEnabled = GetPrivateProfileIntW(L"Tether", L"CancelReel", 1, path) != 0;
     initialTug = GetPrivateProfileIntW(L"Tether", L"InitialTug", 1, path) != 0;
+    statueTug = !retractionEnabled || GetPrivateProfileIntW(L"Tether", L"StatueTug", 0, path) != 0;
     retractSpeed = ReadTetherFloat(path, L"RetractionSpeed", 12.0f, 0.25f, 40.0f);
     retractStrength = ReadTetherFloat(path, L"RetractionStrength", 1.0f, 0.1f, 4.0f);
     loggingEnabled = jc2::logging::Enabled(path, L"Tether");
@@ -519,7 +522,7 @@ struct FirstAnchorContact
     const void* wire;
     Point position;
     bool world;
-    bool damageable;
+    bool statue;
 };
 
 SRWLOCK firstAnchorContactLock = SRWLOCK_INIT;
@@ -584,7 +587,6 @@ const std::byte* retractEndpoints{};
 jc2::Retraction retraction;
 float retractLimit{};
 float stockImpulse{};
-bool firstDamageable{}, secondDamageable{};
 bool retractionStarted{};
 std::atomic<float> retractSound{-1.0f};
 std::atomic<bool> retractSnap{false};
@@ -632,30 +634,66 @@ bool IsDamageable(const void* component)
     }
 }
 
-void TugDamageable(const std::byte* endpoint, Point from, Point toward)
+bool IsStatue(const void* component, Point hit)
 {
-    const auto impulse = jc2::TugImpulse(from, toward, stockImpulse);
+    if (!component || Field<const void*>(component) != Address(0xe3234c))
+        return false;
+    // CSimpleRigidObject stores its world transform at component + 0x40.
+    const auto origin = Field<Point>(component, 0x70);
+    return jc2::AtStatue(origin.x, origin.z) && jc2::AtStatue(hit.x, hit.z);
+}
+
+void PullAnchor(const std::byte* endpoint, Point from, Point toward, float magnitude, bool finalPulse,
+                bool hasConstraint)
+{
+    const auto impulse = jc2::TugImpulse(from, toward, magnitude);
     if (!impulse.x && !impulse.y && !impulse.z)
         return;
     const auto* component = Field<const BYTE*>(endpoint);
-    if (!IsDamageable(component))
+    if (!component)
+        return;
+    const auto* object = component - 4;
+    void* body = nullptr;
+    if (Field<const void*>(component) == Address(0xe3234c))
+        body = Field<void*>(object, 0x90);
+    else if (IsDamageable(component))
+    {
+        const unsigned stage = Field<BYTE>(object, 0x194);
+        if (stage < 4)
+            body = Field<void*>(object, 0x140 + stage * 0x14);
+    }
+    else
         return;
 
-    // Use the current damage stage's body, as in CDamageableObject's impact callback.
-    const auto* object = component - 4;
-    const unsigned stage = Field<BYTE>(object, 0x194);
-    auto* body = stage < 4 ? Field<void*>(object, 0x140 + stage * 0x14) : nullptr;
-    using Dynamic = bool(__thiscall*)(void*);
-    const auto* dynamic = NativeMethod(body, 0x88);
-    if (dynamic != Address(0x98f6e0) || !Field<const void*>(body, 0x10) ||
-        !reinterpret_cast<Dynamic>(dynamic)(body))
+    if (!body || NativeMethod(body, 0x88) != Address(0x98f6e0) || !Field<const void*>(body, 0x10))
     {
-        Log("The damageable anchor has no movable body for a tug. Leaving the wire to JC2.\r\n");
+        if (finalPulse)
+            Log("No supported rigid body at the tether anchor.\r\n");
         return;
     }
-    using ApplyImpulse = void(__thiscall*)(void*, const Point*, const Point*);
-    reinterpret_cast<ApplyImpulse>(Address(0x9c00e0))(body, &impulse, &from);
-    Log("Applied the stock tug at the damageable anchor.\r\n");
+    using Dynamic = bool(__thiscall*)(void*);
+    const bool movable = reinterpret_cast<Dynamic>(Address(0x98f6e0))(body);
+    const auto* link = Field<const void*>(body, 0x24);
+    const bool breakable = link && Field<LONG>(link, 4) > 0 && NativeMethod(body, 0x8c) == Address(0x9aa830);
+    if (loggingEnabled)
+    {
+        char message[160];
+        std::snprintf(message, sizeof(message), "%s %.1f at the anchor (statue %d, movable %d, breakable %d).\r\n",
+                      finalPulse ? "Final pull" : "Pull", magnitude, IsStatue(component, from), movable, breakable);
+        Log(message);
+    }
+    if (movable && (!hasConstraint || breakable))
+    {
+        using ApplyImpulse = void(__thiscall*)(void*, const Point*, const Point*);
+        reinterpret_cast<ApplyImpulse>(Address(0x9c00e0))(body, &impulse, &from);
+    }
+    // A fixed body ignores point impulses. JC2 forwards impacts to its breakable part separately.
+    if (breakable && finalPulse)
+    {
+        using ImpactPart = void(__thiscall*)(void*, int);
+        reinterpret_cast<ImpactPart>(Address(0x9a29e0))(static_cast<BYTE*>(body) + 0x1c,
+                                                      static_cast<int>(std::min(magnitude, 32000.0f)));
+    }
 }
 
 void UpdateRetraction(jc2::Wire* wire, float dt)
@@ -687,8 +725,6 @@ void UpdateRetraction(jc2::Wire* wire, float dt)
     if (!retractionStarted)
     {
         retraction.Begin(distance);
-        firstDamageable = IsDamageable(Field<const void*>(first));
-        secondDamageable = IsDamageable(Field<const void*>(second));
         retractLimit = hasConstraint ? *limit : distance;
         retractionStarted = true;
         if (loggingEnabled)
@@ -699,9 +735,8 @@ void UpdateRetraction(jc2::Wire* wire, float dt)
             };
             char message[200];
             std::snprintf(message, sizeof(message),
-                          "Retracting at %.2f m (limit %.2f m, types %08lX/%08lX, damageable %d/%d, impulse %.2f).\r\n",
-                          distance, hasConstraint ? *limit : 0, componentType(first), componentType(second),
-                          firstDamageable, secondDamageable, stockImpulse);
+                          "Retracting at %.2f m (limit %.2f m, types %08lX/%08lX, impulse %.2f).\r\n",
+                          distance, hasConstraint ? *limit : 0, componentType(first), componentType(second), stockImpulse);
             Log(message);
         }
     }
@@ -726,15 +761,16 @@ void UpdateRetraction(jc2::Wire* wire, float dt)
         }
     }
     retractSound.store(retraction.Strain());
-    const bool damageable = firstDamageable || secondDamageable;
-    if (damageable && retraction.TakeTug(distance))
+    const float pulse = retraction.TakeTug(distance);
+    if (pulse > 0)
     {
-        if (firstDamageable)
-            TugDamageable(first, a, b);
-        if (secondDamageable)
-            TugDamageable(second, b, a);
+        const float magnitude = stockImpulse * pulse * retractStrength;
+        const bool finalPulse = pulse == jc2::Retraction::kFinalPulse;
+        PullAnchor(first, a, b, magnitude, finalPulse, hasConstraint);
+        if (wire->IsLivePair() && wire->endpointsBegin == first)
+            PullAnchor(second, b, a, magnitude, finalPulse, hasConstraint);
     }
-    if (retraction.ShouldSnap(damageable))
+    if (retraction.ShouldSnap())
     {
         InterlockedExchange(reinterpret_cast<volatile LONG*>(&wire->life), 0);
         retractSnap.store(true);
@@ -1652,8 +1688,9 @@ void ProcessHookContact(void* hook, const void* hit, const void* object, NativeC
     const bool trace = loggingEnabled && local && hit;
     const auto* expected = dualShotWire.load();
     const auto* hitObject = local && hit && object ? Field<const void*>(object) : nullptr;
-    const auto* kind = trace ? AnchorKind(hitObject) : nullptr;
     const auto position = local && hit ? Field<Point>(hit) : Point{};
+    const bool statueHit = hitObject && hit && IsStatue(static_cast<const BYTE*>(hitObject) + 4, position);
+    const auto* kind = trace ? (statueHit ? "Baby Panay statue" : AnchorKind(hitObject)) : nullptr;
     auto* previousDevice = grappleImpactDevice;
     const auto* previousWire = landedWire;
     auto* firstAction = grappleAction.load();
@@ -1678,20 +1715,19 @@ void ProcessHookContact(void* hook, const void* hit, const void* object, NativeC
             Log("Completing the stock second contact with the parked first anchor.\r\n");
     }
     const auto* before = local ? ActiveWire(player.device) : nullptr;
-    const bool damageableHit = hitObject && IsDamageable(static_cast<const BYTE*>(hitObject) + 4);
-    bool suppressTug = false;
-    if (!initialTug && local && expected && before == expected)
+    const bool joining = local && expected && before == expected;
+    bool firstStatue = false;
+    if (joining)
     {
         AcquireSRWLockShared(&firstAnchorContactLock);
-        const bool damageableFirst = firstAnchorContact.wire == before && firstAnchorContact.damageable;
+        firstStatue = firstAnchorContact.wire == before && firstAnchorContact.statue;
         ReleaseSRWLockShared(&firstAnchorContactLock);
-        suppressTug = !jc2::UseInitialTug(initialTug, damageableFirst, damageableHit);
-        if (!suppressTug)
-            Log("Kept the stock initial tug for a damageable anchor.\r\n");
     }
-    if (suppressTug)
+    const bool statuePair = joining && (firstStatue || statueHit);
+    const bool tug = jc2::UseInitialTug(initialTug, statueTug, firstStatue, statueHit);
+    if (joining && (!tug || statuePair))
     {
-        // The stock impact reads this device value for non-character anchors.
+        // A statue gets its own pulse after both anchors join. Avoid a second impulse on the other end.
         auto& impulse = *reinterpret_cast<float*>(static_cast<BYTE*>(player.device) + 0xe4);
         struct RestoreImpulse
         {
@@ -1721,7 +1757,7 @@ void ProcessHookContact(void* hook, const void* hit, const void* object, NativeC
         {
             using ClearTarget = void(__thiscall*)(void*);
             reinterpret_cast<ClearTarget>(Address(0x84cbb0))(grappleImpactDevice);
-            SaveFirstAnchorContact({hit ? landedWire : nullptr, position, hitObject == nullptr, damageableHit});
+            SaveFirstAnchorContact({hit ? landedWire : nullptr, position, hitObject == nullptr, statueHit});
             deferredWire.store(landedWire);
             if (!releasedBeforeContact.load())
                 Log("The first hook landed. Waiting for Grapple release before reeling.\r\n");
@@ -1738,9 +1774,30 @@ void ProcessHookContact(void* hook, const void* hit, const void* object, NativeC
         dualShotWire.compare_exchange_strong(expected, nullptr);
         wallShotAction.store(nullptr);
     }
+    const bool completed = (trace || statuePair) && before && !after.wire &&
+                           IsCompletedPair(ReadWireList(player.device), before);
+    if (completed && statuePair)
+    {
+        Log(tug ? "Tugging the statue on attachment.\r\n" : "The statue is waiting for manual retraction.\r\n");
+        if (tug)
+        {
+            const auto* wire = static_cast<const jc2::Wire*>(before);
+            const auto* first = wire->endpointsBegin;
+            const auto* second = first + jc2::kEndpointSize;
+            Point a{}, b{};
+            if (ReadEndpointPosition(first, a) && ReadEndpointPosition(second, b))
+            {
+                const float magnitude = Field<float>(player.device, 0xe4) * jc2::Retraction::kFinalPulse;
+                if (firstStatue)
+                    PullAnchor(first, a, b, magnitude, true, false);
+                if (statueHit && wire->IsLivePair() && wire->endpointsBegin == first)
+                    PullAnchor(second, b, a, magnitude, true, false);
+            }
+        }
+    }
     if (trace)
     {
-        if (before && !after.wire && IsCompletedPair(ReadWireList(player.device), before))
+        if (completed)
             LogAnchor("Second anchor", kind, hitObject, position, owner);
         else if (expected && before == expected && !after.wire)
         {
@@ -1989,7 +2046,8 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
     if (!initialTug)
-        Log("The initial tug is disabled for ordinary props and vehicles.\r\n");
+        Log("The initial tug is disabled for non-statue tethers.\r\n");
+    Log(statueTug ? "Statues tug on attachment.\r\n" : "Statues require manual retraction.\r\n");
     Log(retractionEnabled ? "Tether retraction is enabled.\r\n" : "Tether retraction is disabled in the INI.\r\n");
     Log(cancelReelEnabled ? "Cancel Reel uses the Crouch binding.\r\n" : "Cancel Reel is disabled in the INI.\r\n");
     if (!schedule("IndependentTether::WaitForPlayer", WaitForPlayer, 50))

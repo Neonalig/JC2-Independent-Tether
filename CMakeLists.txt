@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(JC2IndependentTether VERSION 2.0.25 LANGUAGES CXX)
+project(JC2IndependentTether VERSION 2.0.26 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Build with MSVC for Win32.")
@@ -20,6 +20,7 @@ set_target_properties(JC2IndependentTether PROPERTIES SUFFIX ".asi")
 install(TARGETS JC2IndependentTether LIBRARY DESTINATION .)
 install(FILES INSTALL.md JC2IndependentTether.ini DESTINATION .)
 install(FILES LICENSE DESTINATION . RENAME JC2IndependentTether-License.txt)
+install(FILES JC2MapViewer-License.txt DESTINATION . RENAME JC2IndependentTether-MapViewer-License.txt)
 install(FILES independent-tether.jc2mod.json DESTINATION JC2AssetComposition/mods)
 
 include(CTest)
