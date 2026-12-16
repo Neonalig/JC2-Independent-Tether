@@ -3,6 +3,19 @@
 
 int main()
 {
+    int wire{}, endpoint{}, component{}, link{}, other{};
+    const jc2::StatuePull request{&wire, &endpoint, &component, &link, 0xfffffff0u, 4000};
+    if (!request.Matches(&wire, &endpoint, &component, &link, 10) ||
+        request.Matches(&other, &endpoint, &component, &link, 10) ||
+        request.Matches(&wire, &other, &component, &link, 10) ||
+        request.Matches(&wire, &endpoint, &other, &link, 10) ||
+        request.Matches(&wire, &endpoint, &component, &other, 10) ||
+        request.Matches(&wire, &endpoint, &component, &link, 500))
+        return 22;
+    if (!jc2::CanBreakStatue(0, 0, 100, 100) || jc2::CanBreakStatue(1, 0, 100, 50) ||
+        jc2::CanBreakStatue(0, 1, 100, 50) || jc2::CanBreakStatue(0, 0, 100, 0) ||
+        jc2::CanBreakStatue(0, 0, 100, 200) || jc2::CanBreakStatue(0, 0, INFINITY, 50))
+        return 23;
     if (!jc2::DestroyedAnchor(1, 100, 0) || !jc2::DestroyedAnchor(1, 100, -1) ||
         jc2::DestroyedAnchor(0, 100, 0) || jc2::DestroyedAnchor(1, 100, 1) || jc2::DestroyedAnchor(1, 0, 0))
         return 20;

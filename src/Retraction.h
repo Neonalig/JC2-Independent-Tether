@@ -4,12 +4,36 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 namespace jc2
 {
 inline bool DestroyedAnchor(unsigned destroyed, float maximum, float health)
 {
     return destroyed == 1 && std::isfinite(maximum) && maximum > 0 && std::isfinite(health) && health <= 0;
+}
+
+struct StatuePull
+{
+    const void* wire;
+    const void* endpoint;
+    const void* component;
+    const void* link;
+    std::uint32_t time;
+    float magnitude;
+
+    bool Matches(const void* pair, const void* anchor, const void* part, const void* reference,
+                 std::uint32_t now) const
+    {
+        return wire && wire == pair && endpoint == anchor && component == part && link && link == reference &&
+               now - time <= 500 && std::isfinite(magnitude) && magnitude > 0;
+    }
+};
+
+inline bool CanBreakStatue(unsigned destroyed, unsigned invulnerable, float maximum, float health)
+{
+    return !destroyed && !invulnerable && std::isfinite(maximum) && std::isfinite(health) &&
+           health > 0 && health <= maximum;
 }
 
 inline float StatueImpulse(float magnitude, float mass)

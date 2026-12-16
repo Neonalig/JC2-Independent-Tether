@@ -639,16 +639,114 @@ bool IsDamageable(const void* component)
     return IsGameClass(component, 0x7db010);
 }
 
-bool DestroyedEndpoint(const std::byte* endpoint)
+// Wire ticks and hook contacts can run off the player thread. Only the player
+// thread can dispatch the damage callbacks that replace a destroyed prop.
+SRWLOCK statueLock = SRWLOCK_INIT;
+jc2::StatuePull statuePulls[2]{};
+
+bool IsRigidProp(const BYTE* component)
+{
+    return Field<const void*>(component) == Address(0xe3234c) && Field<const void*>(component - 4) == Address(0xebcf04);
+}
+
+bool DestroyedOwner(const BYTE* owner)
+{
+    return jc2::DestroyedAnchor(Field<BYTE>(owner, 0x40), Field<float>(owner, 0xe4), Field<float>(owner, 0xe8));
+}
+
+void BreakStatue(const BYTE* object, const BYTE* owner, bool linked, float magnitude)
+{
+    const auto* table = Field<const void*>(owner);
+    const auto* damage = NativeMethod(owner, 0x54);
+    const auto* impact = NativeMethod(object, 0x28);
+    const float health = Field<float>(owner, 0xe8);
+    if (impact != Address(0x65ade0) ||
+        !((table == Address(0xebce94) && damage == Address(0x6dc9b0)) ||
+          (table == Address(0xebe944) && damage == Address(0x681480))) ||
+        !jc2::CanBreakStatue(Field<BYTE>(owner, 0x40), Field<BYTE>(owner, 0x41), Field<float>(owner, 0xe4), health))
+    {
+        Log("Skipped a protected or unsupported statue owner.\r\n");
+        return;
+    }
+
+    // The rigid object's impact handler uses damage type 5. When the prop
+    // filters that out, use the collision path from 0x6e74c5 instead.
+    using Scale = float(__thiscall*)(const void*, int, float);
+    using Impact = bool(__thiscall*)(const void*, int, float, int, int, int);
+    using Damage = float(__thiscall*)(const void*, float, int, int, int);
+    const float amount = std::max(magnitude, health);
+    const bool collision = reinterpret_cast<Scale>(Address(0x843800))(owner, 5, amount) <= 0;
+    if (linked && !collision)
+        reinterpret_cast<Impact>(impact)(object, 0, amount, 0, -1, 0);
+    else if (reinterpret_cast<Damage>(damage)(owner, amount, collision ? 2 : 5, -1, 1) > 0)
+    {
+        using Update = void(__thiscall*)(const void*);
+        reinterpret_cast<Update>(Address(0x878d40))(object + 4);
+    }
+    if (loggingEnabled)
+    {
+        char message[160];
+        std::snprintf(message, sizeof(message), "Statue %s %.1f changed health from %.1f to %.1f (destroyed %d).\r\n",
+                      collision ? "collision" : "impact", amount, health, Field<float>(owner, 0xe8), Field<BYTE>(owner, 0x40));
+        Log(message);
+    }
+}
+
+const BYTE* PropLink(const BYTE* component)
+{
+    // The explicit link points to a CDamageable root. The immediate parent
+    // used by JC2's health check at 0x51e704 points to a component instead.
+    const auto* link = component - 4 + 0xd4;
+    return Field<const void*>(link, 4) ? link : component + 0x14;
+}
+
+bool CheckRigidProp(const jc2::Wire* wire, const std::byte* endpoint, const BYTE* component, jc2::StatuePull pull)
+{
+    const auto* link = PropLink(component);
+    const bool linked = link != component + 0x14;
+    if (!Field<const void*>(link, 4))
+        return false;
+    // Pin the weak CDamageable link across the destruction callbacks.
+    struct Shared
+    {
+        const BYTE* owner;
+        void* control;
+    } shared{};
+    using Lock = Shared*(__thiscall*)(const void*, Shared*);
+    using Release = void(__thiscall*)(Shared*);
+    reinterpret_cast<Lock>(Address(0x6d4a10))(link, &shared);
+    bool destroyed = linked && !shared.control;
+    __try
+    {
+        const bool requested = pull.Matches(wire, endpoint, component, shared.control, GetTickCount());
+        if (shared.owner && IsGameClass(shared.owner + (linked ? 4 : 0), 0x6945c0))
+        {
+            const auto* owner = linked ? shared.owner : shared.owner - 4;
+            if (requested)
+                BreakStatue(component - 4, owner, linked, pull.magnitude);
+            destroyed = DestroyedOwner(owner);
+        }
+        else if (requested)
+            Log("The statue parent is not a damageable object.\r\n");
+    }
+    __finally
+    {
+        reinterpret_cast<Release>(Address(0x555bb0))(&shared);
+    }
+    return destroyed;
+}
+
+bool DestroyedEndpoint(const jc2::Wire* wire, const std::byte* endpoint, jc2::StatuePull pull)
 {
     __try
     {
         const auto* component = Field<const BYTE*>(endpoint);
-        // Characters and vehicles inherit CDamageable, separate from CDamageableObject.
-        if (!component || !IsGameClass(component, 0x6945c0))
+        if (!component)
             return false;
-        const auto* owner = component - 4;
-        return jc2::DestroyedAnchor(Field<BYTE>(owner, 0x40), Field<float>(owner, 0xe4), Field<float>(owner, 0xe8));
+        if (IsRigidProp(component))
+            return CheckRigidProp(wire, endpoint, component, pull);
+        // Characters and vehicles inherit CDamageable, separate from CDamageableObject.
+        return IsGameClass(component, 0x6945c0) && DestroyedOwner(component - 4);
     }
     __except (jc2::AccessFault(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
     {
@@ -665,7 +763,7 @@ bool IsStatue(const void* component, Point hit)
     return jc2::AtStatue(origin.x, origin.z) && jc2::AtStatue(hit.x, hit.z);
 }
 
-void PullAnchor(const std::byte* endpoint, Point from, Point toward, float magnitude, bool finalPulse,
+void PullAnchor(const jc2::Wire* wire, const std::byte* endpoint, Point from, Point toward, float magnitude, bool finalPulse,
                 bool hasConstraint)
 {
     const auto* component = Field<const BYTE*>(endpoint);
@@ -673,6 +771,19 @@ void PullAnchor(const std::byte* endpoint, Point from, Point toward, float magni
         return;
     const auto* object = component - 4;
     const bool statue = IsStatue(component, from);
+    if (statue && finalPulse && IsRigidProp(component))
+    {
+        const auto* link = Field<const void*>(PropLink(component), 4);
+        if (link)
+        {
+            const jc2::StatuePull request{wire, endpoint, component, link, GetTickCount(), magnitude};
+            AcquireSRWLockExclusive(&statueLock);
+            statuePulls[endpoint != wire->endpointsBegin] = request;
+            ReleaseSRWLockExclusive(&statueLock);
+        }
+        else
+            Log("The statue has no linked damageable object.\r\n");
+    }
     void* body = nullptr;
     if (Field<const void*>(component) == Address(0xe3234c))
         body = Field<void*>(object, 0x90);
@@ -805,9 +916,9 @@ void UpdateRetraction(jc2::Wire* wire, float dt)
     {
         const float magnitude = stockImpulse * pulse * retractStrength;
         const bool finalPulse = pulse == jc2::Retraction::kFinalPulse;
-        PullAnchor(first, a, b, magnitude, finalPulse, hasConstraint);
+        PullAnchor(wire, first, a, b, magnitude, finalPulse, hasConstraint);
         if (wire->IsLivePair() && wire->endpointsBegin == first)
-            PullAnchor(second, b, a, magnitude, finalPulse, hasConstraint);
+            PullAnchor(wire, second, b, a, magnitude, finalPulse, hasConstraint);
     }
     if (retraction.ShouldSnap())
     {
@@ -1828,9 +1939,9 @@ void ProcessHookContact(void* hook, const void* hit, const void* object, NativeC
             {
                 const float magnitude = Field<float>(player.device, 0xe4) * jc2::Retraction::kFinalPulse;
                 if (firstStatue)
-                    PullAnchor(first, a, b, magnitude, true, false);
+                    PullAnchor(wire, first, a, b, magnitude, true, false);
                 if (statueHit && wire->IsLivePair() && wire->endpointsBegin == first)
-                    PullAnchor(second, b, a, magnitude, true, false);
+                    PullAnchor(wire, second, b, a, magnitude, true, false);
             }
         }
     }
@@ -1979,9 +2090,19 @@ void __fastcall UpdateAim(void* controller, void*)
             const auto* node = jc2::FindLivePair(list, Address(kWireVtable));
             if (node && node->wire != ActiveWire(player.device))
             {
-                const auto* first = node->wire->endpointsBegin;
-                if ((manual || DestroyedEndpoint(first) || DestroyedEndpoint(first + jc2::kEndpointSize)) &&
-                    jc2::PausePair(list, Address(kWireVtable)).wire)
+                const auto* wire = node->wire;
+                const auto* first = wire->endpointsBegin;
+                AcquireSRWLockExclusive(&statueLock);
+                const jc2::StatuePull pulls[]{statuePulls[0], statuePulls[1]};
+                statuePulls[0] = statuePulls[1] = {};
+                ReleaseSRWLockExclusive(&statueLock);
+                bool release = manual || DestroyedEndpoint(wire, first, pulls[0]);
+                if (!manual && IsCompletedPair(ReadWireList(player.device), wire) && wire->endpointsBegin == first)
+                    release |= DestroyedEndpoint(wire, first + jc2::kEndpointSize, pulls[1]);
+                const auto current = ReadWireList(player.device);
+                if (release && jc2::FindLivePair(current, Address(kWireVtable)) == node &&
+                    node->wire == wire && wire->endpointsBegin == first &&
+                    jc2::PausePair(current, Address(kWireVtable)).wire)
                     Log(manual ? "Released the completed tether.\r\n" : "Released the tether after anchor destruction.\r\n");
             }
             ReleaseSRWLockExclusive(&wireLock);

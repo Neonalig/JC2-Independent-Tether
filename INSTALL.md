@@ -80,6 +80,8 @@ Load a save from the main menu. If diagnostics are enabled, check that the log r
 
 25. Tether a vehicle or NPC to the ground. Destroy the vehicle or defeat the NPC without retracting. Check the tether releases. Repeat with the anchors reversed and a separate grapple active.
 
+26. Tether a statue to a parked car. Retract until the statue breaks. Check that the tether releases and the car takes no direct statue damage. Repeat with another statue and release the tether before the final pull.
+
 With diagnostics enabled, copy the log before restarting. The next launch with logging enabled rewrites it.
 
 To remove the mod, exit the game and remove `JC2IndependentTether.asi`, `JC2IndependentTether.ini`, and `JC2AssetComposition/mods/independent-tether.jc2mod.json`.

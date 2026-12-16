@@ -14,7 +14,7 @@ Requires Asset Composition 0.7.6 or later. Asset Composition shows the Cancel Re
 
 Retraction builds tension while the anchors resist. A final pulse at 1.75 seconds gives the object a quarter second to move before the tether snaps. Fixed breakable parts receive the pulse through JC2's impact handler.
 
-Statue Tug checks the rigid object's origin and hook contact against the 90 stock statue locations in `src/Statues.h`. Coordinates use JC2MapViewer's map X and Y minus 16384. Relocated statues may use the ordinary Initial Tug setting.
+Statue Tug checks the rigid object's origin and hook contact against the 90 stock statue locations in `src/Statues.h`. The final pull also sends an impact to the statue's linked damageable object. Destroying either anchor releases the tether. Coordinates use JC2MapViewer's map X and Y minus 16384. Relocated statues may use the ordinary Initial Tug setting.
 
 - [Find Just Cause 2 mods on Nexus Mods](https://www.nexusmods.com/games/justcause2/mods)
 - [Download Vortex](https://www.nexusmods.com/site/mods/1)
