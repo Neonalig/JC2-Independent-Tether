@@ -1,18 +1,38 @@
 #pragma once
 
+#include "RetractionAudio.h"
+
 #include <algorithm>
+#include <cmath>
 
 namespace jc2
 {
+inline bool UseInitialTug(bool enabled, bool firstDamageable, bool secondDamageable)
+{
+    return enabled || firstDamageable || secondDamageable;
+}
+
+inline Point TugImpulse(Point from, Point toward, float magnitude)
+{
+    const Point delta{toward.x - from.x, toward.y - from.y, toward.z - from.z};
+    const float length = std::sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
+    if (!std::isfinite(length) || length <= 0 || !std::isfinite(magnitude) || magnitude <= 0)
+        return {};
+    const float scale = magnitude / length;
+    return {delta.x * scale, delta.y * scale, delta.z * scale};
+}
+
 struct Retraction
 {
     static constexpr float kMinimumLength = 0.65f;
     static constexpr float kRampTime = 1.75f;
     static constexpr float kSnapTime = 2.0f;
+    static constexpr float kTugInterval = 0.5f;
 
     float elapsed{};
     float stalled{};
     float closestDistance{};
+    float nextTug = kTugInterval;
 
     void Begin(float distance)
     {
@@ -39,10 +59,20 @@ struct Retraction
         {
             stalled = 0;
         }
+        if (stalled == 0)
+            nextTug = kTugInterval;
         return shorter;
     }
 
     float Strain() const { return std::min(stalled / kRampTime, 1.0f); }
-    bool ShouldSnap() const { return stalled >= kSnapTime; }
+    bool TakeTug(float distance)
+    {
+        if (distance <= kMinimumLength || stalled < nextTug)
+            return false;
+        nextTug += kTugInterval;
+        return true;
+    }
+
+    bool ShouldSnap(bool damageable = false) const { return !damageable && stalled >= kSnapTime; }
 };
 }

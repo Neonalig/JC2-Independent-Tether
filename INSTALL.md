@@ -28,7 +28,7 @@ Edit `[Tether]` in `JC2IndependentTether.ini` and restart JC2.
 | `CancelReel` | `1` | Set to `0` to disable Independent Tether's reel cancel and prompt. Also available in the FOMOD. |
 | `RetractionSpeed` | `12.0` | Maximum retraction speed in metres per second. Range 0.25 to 40. |
 | `RetractionStrength` | `1.0` | Pull strength multiplier. Lower values take up tension more gently. Range 0.1 to 4. |
-| `InitialTug` | `1` | Set to `0` to skip the stock impulse on props and vehicles when a dual tether joins. The rope pulls at full extension or when you retract it. |
+| `InitialTug` | `1` | Set to `0` to skip the initial pull on ordinary props and vehicles. Damageable objects keep the stock tug in both modes. |
 | `Logging` | `0` | Set to `1` to create `JC2IndependentTether.log` on the next launch. |
 
 Existing profiles keep their bindings. The defaults use **V** and **B** if the keys are free. If either key is taken, use Asset Composition to bind the action in **General**.
@@ -73,6 +73,8 @@ Load a save from the main menu. If diagnostics are enabled, check that the log r
 21. Hang under a flying helicopter and tap Grapple at the ground. Check that Rico reels toward the ground. Repeat with a completed tether and check that the tether survives.
 
 22. Tap Grapple (under 160 ms) from a wall to a roof, across to another wall and from beneath an awning. Check that the reel continues after the jump. Repeat with a completed tether.
+
+23. Tether the ground to the top of a Baby Panay statue and hold Retract Tether. Check that the statue falls and awards Chaos. Repeat in reverse order with another statue and test both Initial Tug settings. Check a vehicle tow and another pull-down object too.
 
 With diagnostics enabled, copy the log before restarting. The next launch with logging enabled rewrites it.
 

@@ -73,5 +73,39 @@ int main()
     if (soft.Shorten(10.0f, 10.0f, 0.05f, true, 40.0f, 0.2f) <=
         firm.Shorten(10.0f, 10.0f, 0.05f, true, 40.0f, 2.0f))
         return 8;
+    for (bool enabled : {false, true})
+    {
+        if (!jc2::UseInitialTug(enabled, true, false) || !jc2::UseInitialTug(enabled, false, true) ||
+            jc2::UseInitialTug(enabled, false, false) != enabled)
+            return 12;
+    }
+
+    const auto pull = jc2::TugImpulse({1, 2, 3}, {4, -2, 3}, 10);
+    const auto reverse = jc2::TugImpulse({4, -2, 3}, {1, 2, 3}, 10);
+    if (pull.x != 6 || pull.y != -8 || pull.z != 0 || reverse.x != -6 || reverse.y != 8 ||
+        jc2::TugImpulse({}, {}, 10).x != 0)
+        return 13;
+
+    for (bool constrained : {false, true})
+    {
+        reel.Begin(27.98f);
+        limit = 27.98f;
+        int tugs = 0;
+        for (int i = 0; i < 64; ++i)
+        {
+            limit = reel.Shorten(27.98f, limit, 0.03125f, constrained);
+            if (reel.TakeTug(27.98f))
+                ++tugs;
+        }
+        if (tugs != 4 || reel.ShouldSnap(true) || !reel.ShouldSnap(false))
+            return 14;
+        reel.Shorten(27, limit, 0.03125f, constrained);
+        if (reel.TakeTug(27) || reel.Strain() != 0)
+            return 15;
+        for (int i = 0; i < 16; ++i)
+            limit = reel.Shorten(27, limit, 0.03125f, constrained);
+        if (!reel.TakeTug(27))
+            return 16;
+    }
     return 0;
 }
