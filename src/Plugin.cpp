@@ -542,6 +542,30 @@ struct PlayerWire
 PlayerWire parkedAnchor{};
 void* parkedDevice{};
 unsigned lastWallLaunchState{};
+const void* launchWire{};
+std::atomic<const void*> tracedMovement{};
+std::atomic<DWORD> traceStarted{};
+
+void TraceDetach(void* layer)
+{
+    if (!loggingEnabled || layer != tracedMovement.load())
+        return;
+    const DWORD age = GetTickCount() - traceStarted.load();
+    if (age > 2000)
+        return;
+    void* stack[20]{};
+    const auto count = CaptureStackBackTrace(0, ARRAYSIZE(stack), stack, nullptr);
+    char message[320];
+    int used = std::snprintf(message, sizeof(message), "Wall launch +%lu ms: ACT_DETACH. Game return RVAs:", age);
+    for (unsigned i = 0; i < count; ++i)
+    {
+        const auto rva = reinterpret_cast<uintptr_t>(stack[i]) - reinterpret_cast<uintptr_t>(image);
+        if (rva < kImageSize)
+            used += std::snprintf(message + used, sizeof(message) - used, " %08X", static_cast<unsigned>(rva));
+    }
+    std::snprintf(message + used, sizeof(message) - used, "\r\n");
+    Log(message);
+}
 
 struct WirePreview
 {
@@ -786,6 +810,17 @@ void __fastcall AnimationEvent(void* observer, void*, const void* event, const v
     const auto* observerBytes = static_cast<BYTE*>(observer);
     const auto wallAction = wallShotAction.load();
     using SameEvent = bool(__cdecl*)(const void*, const void*);
+    if (loggingEnabled && event && owner == grappleOwner.load() && tracedMovement.load() &&
+        GetTickCount() - traceStarted.load() < 2000 &&
+        reinterpret_cast<SameEvent>(Address(0x4e5be0))(event, observerBytes + 0x91c))
+        Log("Received the animation event to release the wire during a wall launch.\r\n");
+    if (event && wallAction && wallReelStarted.load() && owner == grappleOwner.load() &&
+        reinterpret_cast<SameEvent>(Address(0x4e5be0))(event, observerBytes + 0x928))
+    {
+        // The upper-body shot already supplied the new anchor.
+        Log("Skipped a duplicate flight cable during the wall jump.\r\n");
+        return;
+    }
     if (event && wallAction && owner == grappleOwner.load())
     {
         const auto sameEvent = reinterpret_cast<SameEvent>(Address(0x4e5be0));
@@ -878,6 +913,7 @@ struct VehicleTrace
     unsigned movement{};
     bool fromGrip{};
     bool sampled{};
+    DWORD nextSample{};
 };
 
 thread_local VehicleTrace vehicleTrace;
@@ -890,6 +926,17 @@ void TraceVehicleWire(const jc2::Player& player)
     const bool attached = player.device == vehicleTrace.device && ActiveWire(player.device) == vehicleTrace.wire;
     const auto movement = MovementState(player.character);
     const bool sample = vehicleTrace.fromGrip && !vehicleTrace.sampled && age >= 500;
+    if (attached && vehicleTrace.fromGrip && age < 220 && age >= vehicleTrace.nextSample)
+    {
+        vehicleTrace.nextSample = age + 30;
+        char detail[192];
+        std::snprintf(detail, sizeof(detail),
+                      "Reel +%lu ms: state %08X, pose %u, reel %u, life %.3f, wire age %.3f, distance %.2f, grip %p.\r\n",
+                      age, movement, Field<unsigned>(player.character, 0xa74), Field<unsigned>(player.device, 0x0c),
+                      Field<float>(vehicleTrace.wire, 0x10), Field<float>(vehicleTrace.wire, 8),
+                      Field<float>(player.device, 0x20c), Field<const void*>(player.device, 0x210));
+        Log(detail);
+    }
     if (attached && movement == vehicleTrace.movement && !sample && age < 3000)
         return;
     if (sample)
@@ -927,10 +974,24 @@ void ReplayParkedHook(const jc2::Player& player, const void* wire)
     {
         wallReelStarted.store(GetTickCount());
         lastWallLaunchState = movement;
+        launchWire = ActiveWire(player.device);
+        if (loggingEnabled)
+        {
+            traceStarted.store(GetTickCount());
+            tracedMovement.store(Field<const void*>(player.character, 0x48c));
+        }
         if (SendCharacterEvent(player.character, 0x1196f64, 0)) // ACT_REELED_FIRE_HOOK
         {
             replayWire.store(wire);
-            Log("The movement layer accepted the stock wall grapple launch.\r\n");
+            // Mode 5 releases the previous cable at takeoff, before the hook-hit event.
+            const auto release = reinterpret_cast<ReleaseWire>(Address(0x7504b0));
+            if (jc2::ReleaseWallWire(player.device, launchWire, release))
+            {
+                launchWire = ActiveWire(player.device) == launchWire ? launchWire : nullptr;
+                Log("Requested the previous wall wire release at takeoff.\r\n");
+            }
+            else
+                Log("Wall launch accepted without a releasable original wire.\r\n");
             return;
         }
         Log("The movement layer rejected the stock wall grapple launch.\r\n");
@@ -948,6 +1009,21 @@ void ReplayParkedHook(const jc2::Player& player, const void* wire)
                           static_cast<unsigned long>(movement));
             Log(message);
             lastWallLaunchState = movement;
+        }
+        const auto* active = ActiveWire(player.device);
+        if (active && active != launchWire)
+        {
+            Log("A new wire took priority over the parked wall grapple.\r\n");
+            if (active == parkedAnchor.wire)
+            {
+                parkedAnchor = {};
+                parkedDevice = nullptr;
+            }
+            else
+                DestroyParkedAnchor();
+            wallReelStarted.store(0);
+            wallShotAction.store(nullptr);
+            return;
         }
         if (GetTickCount() - started >= 1500)
         {
@@ -982,6 +1058,16 @@ void ReplayParkedHook(const jc2::Player& player, const void* wire)
         using RemoveWire = void(__thiscall*)(void*);
         reinterpret_cast<RemoveWire>(Address(0x766090))(player.device);
     }
+    if (waitingForHook)
+    {
+        // The native wall-flight action clears the launch pose on entering the wait state.
+        if (Field<const void*>(player.device, 0x210))
+        {
+            reinterpret_cast<ReleaseWire>(Address(0x59aef0))(player.device);
+            Log("Cleared the previous static grip before the new reel.\r\n");
+        }
+        *reinterpret_cast<unsigned*>(static_cast<BYTE*>(const_cast<void*>(player.character)) + 0xa74) = 0;
+    }
     SetPlayerWire(player.device, parkedAnchor);
     if (auto* state = Field<BYTE*>(player.character, 0xa34))
         state[0x2b4] = waitingForHook;
@@ -1003,8 +1089,9 @@ void ReplayParkedHook(const jc2::Player& player, const void* wire)
             const auto rico = Field<Point>(player.character, 0x18c);
             char message[156];
             std::snprintf(message, sizeof(message),
-                          "The movement layer accepted the parked hook. Rico at (%.2f, %.2f, %.2f).\r\n",
-                          rico.x, rico.y, rico.z);
+                          "Parked hook accepted. Movement %08X, reel %u, wire %p, life %.3f. Rico at (%.2f, %.2f, %.2f).\r\n",
+                          vehicleTrace.movement, Field<unsigned>(player.device, 0x0c), wire,
+                          Field<float>(wire, 0x10), rico.x, rico.y, rico.z);
             Log(message);
         }
         return;
@@ -1091,6 +1178,8 @@ void ReplayHookHit(const jc2::Player& player)
 
 bool DispatchHookEvent(void* layer, const void* event, void* next)
 {
+    if (event == Address(0x1196650))
+        TraceDetach(layer);
     const auto* keepPose = pivotReleaseOwner ? pivotReleaseOwner : wallShotOwner;
     if (keepPose && ((event == Address(0x1196650) && layer == Field<void*>(keepPose, 0x48c)) ||
                      (event == Address(0x1196bc8) && layer == Field<void*>(keepPose, 0x49c))))

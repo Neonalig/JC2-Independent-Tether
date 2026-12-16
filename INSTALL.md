@@ -70,6 +70,8 @@ Load a save from the main menu. If diagnostics are enabled, check that the log r
 
 21. Hang under a flying helicopter and tap Grapple at the ground. Check that Rico reels toward the ground. Repeat with a completed tether and check that the tether survives.
 
+22. Tap Grapple from a wall to a roof, across to another wall and from beneath an awning. Check that the reel continues after the jump. Repeat with a completed tether.
+
 With diagnostics enabled, copy the log before restarting. The next launch with logging enabled rewrites it.
 
 To remove the mod, exit the game and remove `JC2IndependentTether.asi`, `JC2IndependentTether.ini`, and `JC2AssetComposition/mods/independent-tether.jc2mod.json`.

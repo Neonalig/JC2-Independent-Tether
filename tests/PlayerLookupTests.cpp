@@ -52,12 +52,24 @@ int main()
         ++calls;
         device[0x28c] = std::byte{};
     };
+    int releases = 0;
+    const auto detach = [&](void* current) {
+        if (current == device)
+            ++releases;
+        SetField(device, 0x128, static_cast<const void*>(nullptr));
+    };
+    SetField(device, 0x128, player + 0);
+    if (jc2::ReleaseWallWire(device, character, detach) || !jc2::ReleaseWallWire(device, player, detach) ||
+        jc2::ReleaseWallWire(device, player, detach) || releases != 1)
+        return 9;
+    SetField(device, 0x128, player + 0);
     device[0x2ad] = std::byte{1};
     if (jc2::ReleaseMovingGrip(device, release) != jc2::GripRelease::Static || calls)
         return 5;
     device[0x28c] = std::byte{1};
     SetField(device, 0x294, player + 0);
-    if (jc2::ReleaseMovingGrip(device, release) != jc2::GripRelease::Incomplete || calls)
+    if (jc2::ReleaseWallWire(device, player, detach) || releases != 1 ||
+        jc2::ReleaseMovingGrip(device, release) != jc2::GripRelease::Incomplete || calls)
         return 6;
     SetField(device, 0x2a4, character + 0);
     if (jc2::ReleaseMovingGrip(device, release) != jc2::GripRelease::Released ||
