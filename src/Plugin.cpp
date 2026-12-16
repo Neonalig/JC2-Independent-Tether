@@ -1,4 +1,5 @@
 #include "JC2Controls.h"
+#include "JC2Grapple.h"
 #include "JC2Workers.h"
 #include "JC2Logging.h"
 #include "PlayerLookup.h"
@@ -91,6 +92,8 @@ std::atomic<void*> grappleAction{nullptr};
 std::atomic<void*> wallShotAction{nullptr};
 std::atomic<const void*> grappleOwner{nullptr};
 std::atomic<DWORD> grapplePressedAt{0};
+std::atomic<DWORD> flightTimeout{1200};
+std::atomic<const void*> deliveredWire{nullptr};
 std::atomic<bool> releasedBeforeContact{false};
 std::atomic<const void*> deferredWire{nullptr};
 std::atomic<const void*> replayWire{nullptr};
@@ -865,6 +868,36 @@ const char* AnchorKind(const void* object)
     }
 }
 
+struct VehicleTrace
+{
+    const void* device{};
+    const void* wire{};
+    DWORD attached{};
+    unsigned movement{};
+};
+
+thread_local VehicleTrace vehicleTrace;
+
+void TraceVehicleWire(const jc2::Player& player)
+{
+    if (!vehicleTrace.wire)
+        return;
+    const auto age = GetTickCount() - vehicleTrace.attached;
+    const bool attached = player.device == vehicleTrace.device && ActiveWire(player.device) == vehicleTrace.wire;
+    const auto movement = MovementState(player.character);
+    if (attached && movement == vehicleTrace.movement && age < 3000)
+        return;
+    const auto rico = Field<Point>(player.character, 0x18c);
+    char message[180];
+    std::snprintf(message, sizeof(message),
+                  "Vehicle wire %p %s after %lu ms, movement %08X, Rico at (%.2f, %.2f, %.2f).\r\n",
+                  vehicleTrace.wire, attached ? "active" : "ended", age, movement, rico.x, rico.y, rico.z);
+    Log(message);
+    vehicleTrace.movement = movement;
+    if (!attached || age >= 3000)
+        vehicleTrace = {};
+}
+
 void LogAnchor(const char* label, const char* kind, const void* object, const Point& hit, const void* character)
 {
     if (!loggingEnabled)
@@ -1051,6 +1084,22 @@ bool DispatchHookEvent(void* layer, const void* event, void* next)
         if (const auto* wire = ActiveWire(grappleImpactDevice))
         {
             landedWire = wire;
+            // A tap has already committed to a single anchor. Deliver the hit in its native movement frame.
+            if (releasedBeforeContact.load() && !wallShotAction.load() &&
+                GetCurrentThreadId() == static_cast<DWORD>(InterlockedCompareExchange(&gameThread, 0, 0)))
+            {
+                const auto player = LocalPlayer();
+                const auto parachute = GetModuleHandleW(L"JC2ParachuteMomentumFix.asi");
+                if (player.device == grappleImpactDevice && player.character == grappleOwner.load() &&
+                    !WingsuitKeepsPivot(player, wire) &&
+                    !FlightKeepsPivot(parachute, "JC2WingsuitKeepsGrapplePivot", player, wire) &&
+                    !FlightKeepsPivot(parachute, "JC2ParachuteKeepsGrapplePivot", player, wire))
+                {
+                    deliveredWire.store(wire);
+                    Log("Grapple was released in flight. Sending the reel at impact.\r\n");
+                    return reinterpret_cast<NativeEvent>(next)(layer, event);
+                }
+            }
             return true;
         }
     }
@@ -1312,7 +1361,7 @@ bool __fastcall UpdateFire(void* action, void*, const void* reference, void* inp
     if (aiming && !wire && !releasedBeforeContact.exchange(true))
         Log("Grapple released before impact. Waiting for the first anchor to reel.\r\n");
     if (aiming && (localImpactRunning.load() ||
-        (!wire && GetTickCount() - grapplePressedAt.load() < 1200)))
+        (!wire && GetTickCount() - grapplePressedAt.load() < flightTimeout.load())))
         return false;
 
     if (aiming && wire && !releasedBeforeContact.load() &&
@@ -1351,7 +1400,8 @@ bool __fastcall UpdateFire(void* action, void*, const void* reference, void* inp
             Log("Grapple released with one anchor. Committing to the player grapple.\r\n");
         using Finish = void(__thiscall*)(void*, const void*, void*);
         reinterpret_cast<Finish>(Address(0x5fbff0))(action, player.character, player.device);
-        replayWire.store(wire);
+        if (deliveredWire.exchange(nullptr) != wire)
+            replayWire.store(wire);
         return true;
     }
     return native(action, reference, input, dt);
@@ -1379,6 +1429,8 @@ void __fastcall Fire(void* action, void*, const void* characterReference)
         wallShotAction.store(nullptr);
         wallReelStarted.store(0);
         deferredWire.store(nullptr);
+        deliveredWire.store(nullptr);
+        flightTimeout.store(jc2::PlayerGrappleRange(owner).FlightTimeout());
         grapplePressedAt.store(GetTickCount());
         releasedBeforeContact.store(false);
         grappleOwner.store(owner);
@@ -1456,7 +1508,8 @@ void ProcessHookContact(void* hook, const void* hit, const void* object, NativeC
             reinterpret_cast<ClearTarget>(Address(0x84cbb0))(grappleImpactDevice);
             SaveFirstAnchorContact({hit ? landedWire : nullptr, position, hitObject == nullptr});
             deferredWire.store(landedWire);
-            Log("The first hook landed. Waiting for Grapple release before reeling.\r\n");
+            if (!releasedBeforeContact.load())
+                Log("The first hook landed. Waiting for Grapple release before reeling.\r\n");
             if (trace)
                 LogAnchor("First anchor", kind, hitObject, position, owner);
         }
@@ -1481,6 +1534,8 @@ void ProcessHookContact(void* hook, const void* hit, const void* object, NativeC
         else if (!grappleImpactDevice && after.wire && after.wire != before)
             LogAnchor("Player grapple", kind, hitObject, position, owner);
     }
+    if (trace && controllerThread && after.wire && after.wire != before && !std::strcmp(kind, "vehicle"))
+        vehicleTrace = {player.device, after.wire, GetTickCount(), MovementState(owner)};
     landedWire = previousWire;
     grappleImpactDevice = previousDevice;
 }
@@ -1570,6 +1625,7 @@ void __fastcall UpdateAim(void* controller, void*)
     {
         AttachReleaseTiming(owner);
         ReplayHookHit(player);
+        TraceVehicleWire(player);
         if (parkedAnchor.wire && (parkedDevice != player.device ||
             (!wallShotAction.load() && parkedAnchor.wire != dualShotWire.load() &&
              parkedAnchor.wire != replayWire.load() && parkedAnchor.wire != deferredWire.load())))
