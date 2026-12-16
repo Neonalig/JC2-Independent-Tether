@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(JC2IndependentTether VERSION 2.0.17 LANGUAGES CXX)
+project(JC2IndependentTether VERSION 2.0.18 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Build with MSVC for Win32.")
@@ -12,7 +12,7 @@ add_compile_options(/W4 /WX /permissive-)
 
 set(JC2_COMPOSITION_SDK "${CMAKE_CURRENT_SOURCE_DIR}/../Asset Composition/sdk" CACHE PATH "JC2 Asset Composition SDK")
 add_library(JC2IndependentTether MODULE src/Plugin.cpp src/RetractionAudio.cpp)
-target_include_directories(JC2IndependentTether PRIVATE "${JC2_COMPOSITION_SDK}")
+include("${JC2_COMPOSITION_SDK}/JC2Logging.cmake")
 target_compile_definitions(JC2IndependentTether PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
     JC2_TETHER_VERSION="${PROJECT_VERSION}")
 target_link_options(JC2IndependentTether PRIVATE "/PDBALTPATH:JC2IndependentTether.pdb")

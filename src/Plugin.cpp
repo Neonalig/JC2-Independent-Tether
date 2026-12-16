@@ -1,4 +1,6 @@
 #include "JC2Controls.h"
+#include "JC2Workers.h"
+#include "JC2Logging.h"
 #include "PlayerLookup.h"
 #include "Retraction.h"
 #include "RetractionAudio.h"
@@ -137,24 +139,8 @@ using jc2::Field;
 
 void Log(const char* message)
 {
-    if (!loggingEnabled)
-        return;
-    if (logFile == INVALID_HANDLE_VALUE)
-    {
-        OutputDebugStringA(message);
-        return;
-    }
-    SYSTEMTIME time;
-    GetLocalTime(&time);
-    char line[256];
-    const int length = std::snprintf(line, sizeof(line), "[%02u:%02u:%02u.%03u] %s",
-                                     unsigned(time.wHour), unsigned(time.wMinute),
-                                     unsigned(time.wSecond), unsigned(time.wMilliseconds), message);
-    if (length > 0 && length < static_cast<int>(sizeof(line)))
-    {
-        DWORD written;
-        WriteFile(logFile, line, static_cast<DWORD>(length), &written, nullptr);
-    }
+    if (loggingEnabled)
+        jc2::logging::Write(logFile, message);
 }
 
 float ReadTetherFloat(const wchar_t* path, const wchar_t* key, float fallback, float low, float high)
@@ -190,7 +176,7 @@ void LoadSettings()
     initialTug = GetPrivateProfileIntW(L"Tether", L"InitialTug", 1, path) != 0;
     retractSpeed = ReadTetherFloat(path, L"RetractionSpeed", 12.0f, 0.25f, 40.0f);
     retractStrength = ReadTetherFloat(path, L"RetractionStrength", 1.0f, 0.1f, 4.0f);
-    loggingEnabled = GetPrivateProfileIntW(L"Tether", L"Logging", 0, path) != 0;
+    loggingEnabled = jc2::logging::Enabled(path, L"Tether");
     if (loggingEnabled && wcscpy_s(filename, capacity, L"JC2IndependentTether.log") == 0)
     {
         logFile = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
@@ -354,6 +340,7 @@ bool InteractionUsesTetherKey(unsigned action)
 
 const char* __fastcall TetherKeyLabel(void* ui, void*, const char* action)
 {
+    const jc2::HandlerScope handler("IndependentTether::TetherKeyLabel");
     if (action && (std::strcmp(action, "DEC_GRAPPLE_DISTANCE") == 0 || std::strcmp(action, "DETACH_GRAPPLE") == 0))
         SeedTetherBindings();
     using GetKeyLabel = const char*(__thiscall*)(void*, const char*);
@@ -862,6 +849,7 @@ void LogStockRetractionEnd(const char* observedAt)
 
 void __fastcall WireTick(void* wire, void*, float dt, void* bounds)
 {
+    const jc2::HandlerScope handler("IndependentTether::WireTick");
     using NativeWireTick = void(__thiscall*)(void*, float, void*);
     auto* tether = static_cast<jc2::Wire*>(wire);
     const bool wasLive = retractionEnabled && tether == retractWire.load() && tether->IsLivePair();
@@ -944,6 +932,7 @@ bool WingsuitKeepsPivot(const jc2::Player& player, const void* wire)
 
 void __fastcall AnimationEvent(void* observer, void*, const void* event, const void* context)
 {
+    const jc2::HandlerScope handler("IndependentTether::AnimationEvent");
     const auto native = reinterpret_cast<NativeAnimationEvent>(nextAnimationEvent);
     const auto* owner = static_cast<BYTE*>(observer) - 0x38;
     const auto* observerBytes = static_cast<BYTE*>(observer);
@@ -1234,11 +1223,13 @@ bool DispatchHookEvent(void* layer, const void* event, void* next)
 
 bool __fastcall UpperBodyEvent(void* layer, void*, const void* event)
 {
+    const jc2::HandlerScope handler("IndependentTether::UpperBodyEvent");
     return DispatchHookEvent(layer, event, nextUpperBodyEvent);
 }
 
 bool __fastcall MovementEvent(void* layer, void*, const void* event)
 {
+    const jc2::HandlerScope handler("IndependentTether::MovementEvent");
     return DispatchHookEvent(layer, event, nextMovementEvent);
 }
 
@@ -1460,6 +1451,7 @@ bool HaveSecondAnchor(void* device, const jc2::Wire* wire)
 
 bool __fastcall UpdateFire(void* action, void*, const void* reference, void* input, float dt)
 {
+    const jc2::HandlerScope handler("IndependentTether::UpdateFire");
     const auto native = reinterpret_cast<NativeUpdateFire>(nextFireUpdate);
     if (grappleAction.load() != action)
         return native(action, reference, input, dt);
@@ -1552,12 +1544,14 @@ bool __fastcall UpdateFire(void* action, void*, const void* reference, void* inp
 
 bool __fastcall CanFire(void* action, void*, const void* characterInterface)
 {
+    const jc2::HandlerScope handler("IndependentTether::CanFire");
     const WireScope scope(LocalPlayer(), CharacterFromInterface(characterInterface), ScopeKind::Availability);
     return reinterpret_cast<NativeCanFire>(nextCanFire)(action, characterInterface);
 }
 
 void __fastcall Fire(void* action, void*, const void* characterReference)
 {
+    const jc2::HandlerScope handler("IndependentTether::Fire");
     const auto player = LocalPlayer();
     const auto* owner = CharacterFromInterface(Field<const void*>(characterReference));
     const WireScope scope(player, owner, ScopeKind::Fire);
@@ -1678,6 +1672,7 @@ void ProcessHookContact(void* hook, const void* hit, const void* object, NativeC
 
 void __fastcall Impact(void* hook, void*, void* hit, void* object, void* contact)
 {
+    const jc2::HandlerScope handler("IndependentTether::Impact");
     ProcessHookContact(hook, hit, object, [&] {
         reinterpret_cast<NativeImpact>(nextImpact)(hook, hit, object, contact);
     });
@@ -1685,6 +1680,7 @@ void __fastcall Impact(void* hook, void*, void* hit, void* object, void* contact
 
 void __fastcall WorldImpact(void* hook, void*, void* hit)
 {
+    const jc2::HandlerScope handler("IndependentTether::WorldImpact");
     ProcessHookContact(hook, hit, nullptr, [&] {
         reinterpret_cast<NativeWorldImpact>(nextWorldImpact)(hook, hit);
     });
@@ -1729,6 +1725,7 @@ void* TetherSoundSystem()
 
 void __fastcall UpdateAim(void* controller, void*)
 {
+    const jc2::HandlerScope handler("IndependentTether::UpdateAim");
     const auto nativeAim = reinterpret_cast<NativeAim>(nextAim);
     const auto player = LocalPlayer();
     const auto* owner = Field<const void*>(controller, 0x40);
@@ -1823,23 +1820,21 @@ bool SupportedImage()
     return true;
 }
 
-DWORD WINAPI WaitForPlayer(void*)
+bool WaitForPlayer()
 {
-    void* previousDevice = nullptr;
-    for (;;)
+    static const void* previousDevice{};
+    const auto player = LocalPlayer();
+    if (!player.device || player.device != previousDevice)
     {
-        const auto player = LocalPlayer();
-        if (player.device && player.device == previousDevice)
-            break;
         previousDevice = player.device;
-        Sleep(50);
+        return true;
     }
 
     const Callback aim[]{{"Aim", 0xe4cd68, kAim, reinterpret_cast<void*>(&UpdateAim), &nextAim}};
     Log(InstallCallbacks(aim)
         ? "Live player found. Waiting for the native player controller update.\r\n"
         : "Independent Tether: player controller callback slot is unavailable.\r\n");
-    return 0;
+    return false;
 }
 }
 
@@ -1891,15 +1886,18 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     }
 
     Log("Independent Tether " JC2_TETHER_VERSION ": waiting for a live player controller.\r\n");
+    const auto schedule = jc2::WorkerScheduler();
+    if (!schedule)
+    {
+        Log("Independent Tether needs Asset Composition 0.7.5.\r\n");
+        return;
+    }
     if (!RedirectCall(0xa3739f, 0x621080, reinterpret_cast<const void*>(&TetherKeyLabel)))
         Log("The Controls default binding hook was unavailable.\r\n");
     if (!initialTug)
         Log("The stock initial tug is disabled for non-character anchors.\r\n");
     Log(retractionEnabled ? "Tether retraction is enabled.\r\n" : "Tether retraction is disabled in the INI.\r\n");
     Log(cancelReelEnabled ? "Cancel Reel uses the Crouch binding.\r\n" : "Cancel Reel is disabled in the INI.\r\n");
-    const HANDLE worker = CreateThread(nullptr, 0, WaitForPlayer, nullptr, 0, nullptr);
-    if (worker)
-        CloseHandle(worker);
-    else
-        Log("Independent Tether: could not start the player readiness check.\r\n");
+    if (!schedule("IndependentTether::WaitForPlayer", WaitForPlayer, 50))
+        Log("Could not schedule the player readiness check.\r\n");
 }
