@@ -23,7 +23,6 @@ constexpr std::uint32_t kPreferredBase = 0x400000;
 constexpr DWORD kTimestamp = 0x4c1b5791;
 constexpr DWORD kImageSize = 0x10d2000;
 constexpr std::uint32_t kPlayerManager = 0x118fb24;
-constexpr std::uint32_t kHudManager = 0x118fc20;
 constexpr std::uint32_t kInputDevices = 0x1196074;
 constexpr std::uint32_t kCharacterVtable = 0xeb881c;
 constexpr std::uint32_t kDeviceVtable = 0xeba968;
@@ -184,167 +183,11 @@ void LoadSettings()
     }
 }
 
-bool RedirectCall(std::uint32_t site, std::uint32_t original, const void* replacement)
-{
-    auto* instruction = Address(site);
-    const auto operand = reinterpret_cast<std::uintptr_t>(instruction + 1);
-    const LONG expected = static_cast<LONG>(original - (site + 5));
-    if (operand % alignof(LONG) || *instruction != 0xe8 || Field<LONG>(instruction, 1) != expected)
-        return false;
-    DWORD previous{};
-    if (!VirtualProtect(instruction, 5, PAGE_EXECUTE_READWRITE, &previous))
-        return false;
-    const LONG displacement = static_cast<LONG>(reinterpret_cast<std::uintptr_t>(replacement) -
-                                                reinterpret_cast<std::uintptr_t>(instruction + 5));
-    const bool installed = InterlockedCompareExchange(reinterpret_cast<volatile LONG*>(operand),
-                                                      displacement, expected) == expected;
-    if (installed)
-        FlushInstructionCache(GetCurrentProcess(), instruction, 5);
-    DWORD ignored{};
-    VirtualProtect(instruction, 5, previous, &ignored);
-    return installed;
-}
-
-struct KeyBinding
-{
-    unsigned action;
-    unsigned key;
-};
-
-int BindingCount(const KeyBinding* begin, const KeyBinding* end)
-{
-    const auto first = reinterpret_cast<std::uintptr_t>(begin);
-    const auto last = reinterpret_cast<std::uintptr_t>(end);
-    if (!first || first % alignof(KeyBinding) || first >= last || (last - first) % sizeof(KeyBinding) ||
-        last - first > 1024 * sizeof(KeyBinding))
-        return 0;
-    return static_cast<int>((last - first) / sizeof(KeyBinding));
-}
-
-bool AddTetherBinding(void* bindings, KeyBinding fallback, const char* occupied)
-{
-    const auto* begin = Field<const KeyBinding*>(bindings, 4);
-    const auto* end = Field<const KeyBinding*>(bindings, 8);
-    const int count = BindingCount(begin, end);
-    if (!count || count == 1024)
-        return false;
-
-    bool keyUsed = false;
-    for (auto* binding = begin; binding != end; ++binding)
-    {
-        if (binding->action == fallback.action)
-            return false;
-        keyUsed |= binding->key == fallback.key;
-    }
-    if (keyUsed)
-    {
-        Log(occupied);
-        return false;
-    }
-
-    using Append = void(__thiscall*)(void*, const KeyBinding*);
-    reinterpret_cast<Append>(Address(0x982820))(bindings, &fallback);
-    return BindingCount(Field<const KeyBinding*>(bindings, 4), Field<const KeyBinding*>(bindings, 8)) == count + 1;
-}
-
-void SeedTetherBindings()
-{
-    auto* devices = Field<BYTE*>(Address(kInputDevices));
-    if (!devices)
-        return;
-    auto* bindings = devices + 0x168;
-    const int count = BindingCount(Field<const KeyBinding*>(bindings, 4), Field<const KeyBinding*>(bindings, 8));
-    if (!count || count == 1024)
-        return;
-
-    static volatile LONG considered;
-    if (InterlockedExchange(&considered, 1))
-        return;
-
-    const bool releaseAdded = AddTetherBinding(bindings, {kReleaseTetherAction, 'V' - 'A'},
-        "V is already bound in this profile. Use Asset Composition to bind Release Tether.\r\n");
-    const bool retractAdded = retractionEnabled && AddTetherBinding(bindings, {kRetractTetherAction, 'B' - 'A'},
-        "B is already bound in this profile. Use Asset Composition to bind Retract Tether.\r\n");
-    if (!releaseAdded && !retractAdded)
-        return;
-
-    using Sort = void(__cdecl*)(const KeyBinding*, const KeyBinding*, int);
-    const auto* begin = Field<const KeyBinding*>(bindings, 4);
-    const auto* end = Field<const KeyBinding*>(bindings, 8);
-    reinterpret_cast<Sort>(Address(0x548e60))(begin, end, BindingCount(begin, end));
-    if (auto* events = Field<void*>(Address(0x118fb78)))
-    {
-        using Send = void(__thiscall*)(void*, const void*, const void*);
-        reinterpret_cast<Send>(Address(0x976f60))(events, Address(0xe43864), Address(0xe4409c));
-    }
-    if (releaseAdded)
-        Log("Added the default V binding for Release Tether to this session.\r\n");
-    if (retractAdded)
-        Log("Added the default B binding for Retract Tether to this session.\r\n");
-}
-
-const char* HudLabel(const BYTE* label, unsigned& length)
-{
-    length = Field<unsigned>(label, 0x14);
-    const auto capacity = Field<unsigned>(label, 0x18);
-    if (!length || capacity < 15 || length > capacity)
-        return nullptr;
-    return capacity == 15 ? reinterpret_cast<const char*>(label + 4) : Field<const char*>(label, 4);
-}
-
-bool HudUsesKey(const BYTE* buttons, unsigned key, const char* ignore = nullptr)
-{
-    // The HUD draws the published buffer while gameplay fills the other buffer.
-    for (unsigned slot = 0; slot < 6; ++slot)
-    {
-        for (unsigned buffer = 0; buffer < 2; ++buffer)
-        {
-            if (Field<unsigned>(buttons, 0x10 + slot * 8 + buffer * 4) != key)
-                continue;
-            const auto* label = buttons + 0x70 + slot * 0x38 + buffer * 0x1c;
-            unsigned length;
-            const auto* text = HudLabel(label, length);
-            if (text && !(length == 2 && std::memcmp(text, "-1", 2) == 0) &&
-                !(ignore && length == std::strlen(ignore) && std::memcmp(text, ignore, length) == 0))
-                return true;
-        }
-    }
-    return false;
-}
+const jc2::ControlsV2* controls{};
 
 bool InteractionUsesTetherKey(unsigned action)
 {
-    __try
-    {
-        const auto* devices = Field<const BYTE*>(Address(kInputDevices));
-        const auto* hud = Field<const BYTE*>(Address(kHudManager));
-        if (!devices || !hud)
-            return false;
-
-        const auto* begin = Field<const KeyBinding*>(devices, 0x16c);
-        const auto* end = Field<const KeyBinding*>(devices, 0x170);
-        const auto count = BindingCount(begin, end);
-        for (int index = 0; index < count; ++index)
-        {
-            const auto& binding = begin[index];
-            if (binding.action == action && binding.key != UINT_MAX && HudUsesKey(hud + 0x1c0, binding.key))
-                return true;
-        }
-        return false;
-    }
-    __except (jc2::AccessFault(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
-    {
-        return false;
-    }
-}
-
-const char* __fastcall TetherKeyLabel(void* ui, void*, const char* action)
-{
-    const jc2::HandlerScope handler("IndependentTether::TetherKeyLabel");
-    if (action && (std::strcmp(action, "DEC_GRAPPLE_DISTANCE") == 0 || std::strcmp(action, "DETACH_GRAPPLE") == 0))
-        SeedTetherBindings();
-    using GetKeyLabel = const char*(__thiscall*)(void*, const char*);
-    return reinterpret_cast<GetKeyLabel>(Address(0x621080))(ui, action);
+    return controls->occupied(controls->boundKey(action, jc2::unbound), nullptr);
 }
 
 void LogOnce(Trace trace, const char* message)
@@ -1268,34 +1111,6 @@ void* TetherInput(const void* character)
     return context != 2 && context != 3 ? Field<void*>(input, 4) : nullptr;
 }
 
-const jc2::ControlsV1* ControlsApi()
-{
-    static const auto* api = [] {
-        const auto* controls = jc2::GetControls();
-        Log(controls ? "Cancel Reel uses the Asset Composition Controls API.\r\n"
-                     : "Cancel Reel is available without a HUD prompt.\r\n");
-        return controls;
-    }();
-    return api;
-}
-
-unsigned CrouchKey()
-{
-    if (const auto* api = ControlsApi())
-        return api->boundKey(kCancelReel.action, kCancelReel.defaultKey);
-
-    const auto* devices = Field<const void*>(Address(kInputDevices));
-    const auto* begin = devices ? Field<const KeyBinding*>(devices, 0x16c) : nullptr;
-    const auto* end = devices ? Field<const KeyBinding*>(devices, 0x170) : nullptr;
-    const auto count = BindingCount(begin, end);
-    for (int index = 0; index < count; ++index)
-    {
-        if (begin[index].action == kCrouchAction)
-            return begin[index].key;
-    }
-    return kLeftControlKey;
-}
-
 void SampleReelCancel(void* input)
 {
     const bool held = (GetAsyncKeyState(VK_LCONTROL) & 0x8000) != 0;
@@ -1308,23 +1123,23 @@ void SampleReelCancel(void* input)
         foregroundProcess != GetCurrentProcessId())
         return;
 
-    cancelReelKey = CrouchKey();
+    cancelReelKey = controls->boundKey(kCancelReel.action, kCancelReel.defaultKey);
     cancelReelPressed = InputPhase(input, kCrouchAction) == 2 || (cancelReelKey == kLeftControlKey && pressed);
 }
 
 bool WantsReelCancel()
 {
-    const auto* hud = Field<const BYTE*>(Address(kHudManager));
-    const auto* buttons = hud ? hud + 0x1c0 : nullptr;
-    if (cancelReelKey == UINT_MAX || (buttons && HudUsesKey(buttons, cancelReelKey, kCancelReelPrompt)))
+    const auto own = [](const char* text, unsigned length) {
+        return length == sizeof(kCancelReelPrompt) - 1 && std::memcmp(text, kCancelReelPrompt, length) == 0;
+    };
+    if (cancelReelKey == UINT_MAX || controls->occupied(cancelReelKey, own))
         return false;
     if (cancelReelPressed)
     {
         cancelReelPressed = false;
         return true;
     }
-    if (const auto* api = ControlsApi())
-        api->prompt(kCancelReel, kCancelReelPrompt);
+    controls->prompt(kCancelReel, kCancelReelPrompt);
     return false;
 }
 
@@ -1764,7 +1579,6 @@ void __fastcall UpdateAim(void* controller, void*)
             static_cast<DWORD>(InterlockedCompareExchange(&gameThread, 0, 0));
         if (onGameThread)
         {
-            SeedTetherBindings();
             if (cancelReelEnabled)
                 SampleReelCancel(input);
         }
@@ -1830,6 +1644,12 @@ bool WaitForPlayer()
         return true;
     }
 
+    controls = jc2::GetControlsV2();
+    if (!controls)
+    {
+        Log("Independent Tether requires Asset Composition 0.7.6 or later.\r\n");
+        return false;
+    }
     const Callback aim[]{{"Aim", 0xe4cd68, kAim, reinterpret_cast<void*>(&UpdateAim), &nextAim}};
     Log(InstallCallbacks(aim)
         ? "Live player found. Waiting for the native player controller update.\r\n"
@@ -1889,11 +1709,9 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     const auto schedule = jc2::WorkerScheduler();
     if (!schedule)
     {
-        Log("Independent Tether needs Asset Composition 0.7.5.\r\n");
+        Log("Independent Tether requires Asset Composition 0.7.6 or later.\r\n");
         return;
     }
-    if (!RedirectCall(0xa3739f, 0x621080, reinterpret_cast<const void*>(&TetherKeyLabel)))
-        Log("The Controls default binding hook was unavailable.\r\n");
     if (!initialTug)
         Log("The stock initial tug is disabled for non-character anchors.\r\n");
     Log(retractionEnabled ? "Tether retraction is enabled.\r\n" : "Tether retraction is disabled in the INI.\r\n");

@@ -1,12 +1,12 @@
 # Install
 
-Requires Just Cause 2 for Steam, Win32 executable 1.0.0.2, and a Win32 ASI loader that calls `InitializeASI`. Requires Asset Composition 0.7.5 or later.
+Requires Just Cause 2 for Steam, Win32 executable 1.0.0.2, and a Win32 ASI loader that calls `InitializeASI`. Requires Asset Composition 0.7.6 or later.
 
 1. Exit Just Cause 2.
 2. Install and enable JC2 Asset Composition.
-3. Install the ZIP in Vortex or extract the game files beside `JustCause2.exe`. Choose **Default Keys** for the default keys without the Controls entries. For a manual install you can skip `fomod` and omit the Tether manifest for default keys. Back up your existing `JC2IndependentTether.ini` to preserve custom settings.
+3. Install the ZIP in Vortex or extract the game files beside `JustCause2.exe`. Include `JC2AssetComposition/mods/independent-tether.jc2mod.json` for manual installs. Back up your existing `JC2IndependentTether.ini` to preserve custom settings.
 4. If you are upgrading from an older Tether release, remove the loose frontend and keyboard-map files installed by Tether. See Compatibility below.
-5. Start the game. With Asset Composition enabled, check for both tether actions under **Settings > Controls > Key Mapping > General**.
+5. Start the game. Check for both tether actions under **Settings > Controls > Key Mapping > General**.
 
 # Controls
 
@@ -14,7 +14,7 @@ Requires Just Cause 2 for Steam, Win32 executable 1.0.0.2, and a Win32 ASI loade
 
 **Retract Tether** defaults to **B**. Hold it to shorten the tether from both ends. If one end is fixed, the free end moves toward it. A stalled tether strains and snaps if you keep holding. Rebind both tether actions below **Grappling Hook** in **Settings > Controls > Key Mapping > General**.
 
-**Cancel Reel** uses **Crouch** (**Left Ctrl** by default). Press it during a reel to release Rico's grapple. Rebind Crouch in **Key Mapping**. The prompt requires Asset Composition 0.3.0 or newer.
+**Cancel Reel** uses **Crouch** (**Left Ctrl** by default). Press it during a reel to release Rico's grapple. Rebind Crouch in **Key Mapping**.
 
 ## Tether Settings
 
@@ -65,7 +65,7 @@ Load a save from the main menu. If diagnostics are enabled, check that the log r
 16. Start a regular grapple reel with a completed tether active. Check that Left Ctrl releases Rico's grapple and the completed tether stays connected. Repeat with a moving target and while reeling from a wall.
 17. Cancel while the parachute is pulling Rico toward an anchor, then repeat after pressing Reel In. With Parachute Improvements, repeat with Rope Swing enabled.
 18. Install Wingsuit 1.0.5 or newer. Grapple a fixed anchor during flight and cancel the reel. Check that the wingsuit stays deployed and the cable stays detached.
-19. Rebind Crouch. With Asset Composition, check that Cancel Reel shows the new key and clears on release. Without the framework, check that the new key works without a prompt. Restart with `CancelReel=0` or choose Disabled in the FOMOD and check that the mod's reel cancel and prompt are disabled.
+19. Rebind Crouch. Check that Cancel Reel shows the new key and clears on release. Restart with `CancelReel=0` or choose Disabled in the FOMOD and check that the mod's reel cancel and prompt are disabled.
 
 With diagnostics enabled, copy the log before restarting. The next launch with logging enabled rewrites it.
 

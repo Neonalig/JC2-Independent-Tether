@@ -10,7 +10,7 @@ The ASI attaches its grapple callbacks on the first update of a live player cont
 
 See [installation, controls, and compatibility](INSTALL.md).
 
-Requires Asset Composition 0.7.5 or later. Asset Composition shows the Cancel Reel prompt and adds two tether actions to Key Mapping.
+Requires Asset Composition 0.7.6 or later. Asset Composition shows the Cancel Reel prompt and adds two tether actions to Key Mapping.
 
 - [Find Just Cause 2 mods on Nexus Mods](https://www.nexusmods.com/games/justcause2/mods)
 - [Download Vortex](https://www.nexusmods.com/site/mods/1)
