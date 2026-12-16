@@ -68,6 +68,8 @@ Load a save from the main menu. If diagnostics are enabled, check that the log r
 19. With Falling Control 1.0.3 or newer and Speed Based Entry enabled, cancel a roof grapple. Check for an upright drop and normal landing.
 20. Rebind Crouch. Check that Cancel Reel shows the new key and clears on release. Restart with `CancelReel=0` or choose Disabled in the FOMOD and check that the mod's reel cancel and prompt are disabled.
 
+21. Hang under a flying helicopter and tap Grapple at the ground. Check that Rico reels toward the ground. Repeat with a completed tether and check that the tether survives.
+
 With diagnostics enabled, copy the log before restarting. The next launch with logging enabled rewrites it.
 
 To remove the mod, exit the game and remove `JC2IndependentTether.asi`, `JC2IndependentTether.ini`, and `JC2AssetComposition/mods/independent-tether.jc2mod.json`.

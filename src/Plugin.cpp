@@ -3,6 +3,7 @@
 #include "JC2Workers.h"
 #include "JC2Logging.h"
 #include "PlayerLookup.h"
+#include "Grip.h"
 #include "Retraction.h"
 #include "RetractionAudio.h"
 #include "WireList.h"
@@ -129,7 +130,8 @@ enum Trace : LONG
     MissingGrappleAudio = 1 << 6,
     InvalidAnchor = 1 << 7,
     ReleaseInteraction = 1 << 8,
-    RetractInteraction = 1 << 9
+    RetractInteraction = 1 << 9,
+    IncompleteGrip = 1 << 10
 };
 
 BYTE* Address(std::uint32_t virtualAddress)
@@ -874,6 +876,8 @@ struct VehicleTrace
     const void* wire{};
     DWORD attached{};
     unsigned movement{};
+    bool fromGrip{};
+    bool sampled{};
 };
 
 thread_local VehicleTrace vehicleTrace;
@@ -885,12 +889,16 @@ void TraceVehicleWire(const jc2::Player& player)
     const auto age = GetTickCount() - vehicleTrace.attached;
     const bool attached = player.device == vehicleTrace.device && ActiveWire(player.device) == vehicleTrace.wire;
     const auto movement = MovementState(player.character);
-    if (attached && movement == vehicleTrace.movement && age < 3000)
+    const bool sample = vehicleTrace.fromGrip && !vehicleTrace.sampled && age >= 500;
+    if (attached && movement == vehicleTrace.movement && !sample && age < 3000)
         return;
+    if (sample)
+        vehicleTrace.sampled = true;
     const auto rico = Field<Point>(player.character, 0x18c);
     char message[180];
     std::snprintf(message, sizeof(message),
-                  "Vehicle wire %p %s after %lu ms, movement %08X, Rico at (%.2f, %.2f, %.2f).\r\n",
+                  "%s wire %p %s after %lu ms, movement %08X, Rico at (%.2f, %.2f, %.2f).\r\n",
+                  vehicleTrace.fromGrip ? "Reel" : "Vehicle",
                   vehicleTrace.wire, attached ? "active" : "ended", age, movement, rico.x, rico.y, rico.z);
     Log(message);
     vehicleTrace.movement = movement;
@@ -956,7 +964,19 @@ void ReplayParkedHook(const jc2::Player& player, const void* wire)
         }
     }
 
-    // Remove the old wire without sending a detach event into the new grapple state.
+    // Follow the native release order without sending detach events into the new reel.
+    using ReleaseGrip = void(__thiscall*)(void*);
+    const auto grip = jc2::ReleaseMovingGrip(player.device, reinterpret_cast<ReleaseGrip>(Address(0x5f7d60)));
+    if (grip == jc2::GripRelease::Incomplete)
+    {
+        if (!started)
+            wallReelStarted.store(GetTickCount());
+        replayWire.store(wire);
+        LogOnce(IncompleteGrip, "Waiting for the moving grapple grip to finish initializing.\r\n");
+        return;
+    }
+    if (grip == jc2::GripRelease::Released)
+        Log("Released the moving grapple grip before switching wires.\r\n");
     if (ActiveWire(player.device))
     {
         using RemoveWire = void(__thiscall*)(void*);
@@ -972,17 +992,18 @@ void ReplayParkedHook(const jc2::Player& player, const void* wire)
         parkedDevice = nullptr;
         wallShotAction.store(nullptr);
         wallReelStarted.store(0);
-        if (!accepted)
+        if (!accepted || ActiveWire(player.device) != wire)
         {
             Log("The movement layer removed the parked wire during the reel transition.\r\n");
             return;
         }
         if (loggingEnabled)
         {
+            vehicleTrace = {player.device, wire, GetTickCount(), MovementState(player.character), true};
             const auto rico = Field<Point>(player.character, 0x18c);
             char message[156];
             std::snprintf(message, sizeof(message),
-                          "The movement layer accepted the parked hook and started the reel. Rico at (%.2f, %.2f, %.2f).\r\n",
+                          "The movement layer accepted the parked hook. Rico at (%.2f, %.2f, %.2f).\r\n",
                           rico.x, rico.y, rico.z);
             Log(message);
         }

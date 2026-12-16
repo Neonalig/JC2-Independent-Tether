@@ -1,4 +1,5 @@
 #include "PlayerLookup.h"
+#include "Grip.h"
 
 #include <cstring>
 
@@ -14,7 +15,7 @@ int main()
     alignas(void*) std::byte player[0x4c]{};
     alignas(void*) std::byte character[0x488]{};
     alignas(void*) std::byte actions[0xd4]{};
-    alignas(void*) std::byte device[0x1f8]{};
+    alignas(void*) std::byte device[0x2ae]{};
     const int characterVtable = 0;
     const int deviceVtable = 0;
     const void* managerSlot = manager;
@@ -44,5 +45,25 @@ int main()
     if (loading.character || loading.device || !loading.unreadable)
         return 4;
 
+    int calls = 0;
+    const auto release = [&](void* grip) {
+        if (grip != device + 0x270 || device[0x2ad] != std::byte{1})
+            calls = -10;
+        ++calls;
+        device[0x28c] = std::byte{};
+    };
+    device[0x2ad] = std::byte{1};
+    if (jc2::ReleaseMovingGrip(device, release) != jc2::GripRelease::Static || calls)
+        return 5;
+    device[0x28c] = std::byte{1};
+    SetField(device, 0x294, player + 0);
+    if (jc2::ReleaseMovingGrip(device, release) != jc2::GripRelease::Incomplete || calls)
+        return 6;
+    SetField(device, 0x2a4, character + 0);
+    if (jc2::ReleaseMovingGrip(device, release) != jc2::GripRelease::Released ||
+        calls != 1 || device[0x2ad] != std::byte{})
+        return 7;
+    if (jc2::ReleaseMovingGrip(device, release) != jc2::GripRelease::Static || calls != 1)
+        return 8;
     return 0;
 }
