@@ -14,6 +14,8 @@ Requires Just Cause 2 for Steam, Win32 executable 1.0.0.2, and a Win32 ASI loade
 
 **Retract Tether** defaults to **B**. Hold it to shorten the tether from both ends. If one end is fixed, the free end moves toward it. A stalled tether strains and snaps if you keep holding. Rebind both tether actions below **Grappling Hook** in **Settings > Controls > Key Mapping > General**.
 
+While gripping a wall or hanging, tap Grapple to jump and reel. Hold for 160 ms to place a tether.
+
 **Cancel Reel** uses **Crouch** (**Left Ctrl** by default). Press it during a reel to release Rico's grapple. Rebind Crouch in **Key Mapping**.
 
 ## Tether Settings
@@ -70,7 +72,7 @@ Load a save from the main menu. If diagnostics are enabled, check that the log r
 
 21. Hang under a flying helicopter and tap Grapple at the ground. Check that Rico reels toward the ground. Repeat with a completed tether and check that the tether survives.
 
-22. Tap Grapple from a wall to a roof, across to another wall and from beneath an awning. Check that the reel continues after the jump. Repeat with a completed tether.
+22. Tap Grapple (under 160 ms) from a wall to a roof, across to another wall and from beneath an awning. Check that the reel continues after the jump. Repeat with a completed tether.
 
 With diagnostics enabled, copy the log before restarting. The next launch with logging enabled rewrites it.
 

@@ -45,6 +45,13 @@ int main()
     if (loading.character || loading.device || !loading.unreadable)
         return 4;
 
+    using jc2::ChooseGripShot;
+    using jc2::GripShot;
+    if (ChooseGripShot(2, 0) != GripShot::Wait || ChooseGripShot(3, 159) != GripShot::Wait ||
+        ChooseGripShot(1, 94) != GripShot::Native || ChooseGripShot(0, 93) != GripShot::Native ||
+        ChooseGripShot(3, 160) != GripShot::Tether || ChooseGripShot(3, 300) != GripShot::Tether)
+        return 10;
+
     int calls = 0;
     const auto release = [&](void* grip) {
         if (grip != device + 0x270 || device[0x2ad] != std::byte{1})

@@ -4,6 +4,16 @@
 
 namespace jc2
 {
+enum class GripShot { Wait, Native, Tether };
+
+inline GripShot ChooseGripShot(unsigned phase, DWORD elapsed)
+{
+    constexpr DWORD holdTime = 160;
+    if (phase != 2 && phase != 3)
+        return GripShot::Native;
+    return elapsed < holdTime ? GripShot::Wait : GripShot::Tether;
+}
+
 inline bool GripReady(const void* device)
 {
     // Native teardown dereferences both rigid bodies on moving grips.
