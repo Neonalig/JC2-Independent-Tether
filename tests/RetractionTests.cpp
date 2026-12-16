@@ -3,6 +3,12 @@
 
 int main()
 {
+    if (!jc2::DestroyedAnchor(1, 100, 0) || !jc2::DestroyedAnchor(1, 100, -1) ||
+        jc2::DestroyedAnchor(0, 100, 0) || jc2::DestroyedAnchor(1, 100, 1) || jc2::DestroyedAnchor(1, 0, 0))
+        return 20;
+    if (jc2::StatueImpulse(4000, 2000) != 16000 || jc2::StatueImpulse(4000, 10) != 120 ||
+        jc2::StatueImpulse(4000, 0) != 4000 || jc2::StatueImpulse(4000, 50000) != 64000)
+        return 21;
     jc2::Retraction reel;
     reel.Begin(10.0f);
     float distance = 10.0f;

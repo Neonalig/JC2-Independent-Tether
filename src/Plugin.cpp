@@ -619,14 +619,36 @@ float* NativeLengthLimit(void* module)
     }
 }
 
-bool IsDamageable(const void* component)
+bool IsGameClass(const void* component, DWORD token)
 {
     __try
     {
         using Token = const void*(__cdecl*)();
         using IsClass = bool(__thiscall*)(const void*, const void*);
         const auto isClass = reinterpret_cast<IsClass>(NativeMethod(component, 8));
-        return isClass && isClass(component, reinterpret_cast<Token>(Address(0x7db010))());
+        return isClass && isClass(component, reinterpret_cast<Token>(Address(token))());
+    }
+    __except (jc2::AccessFault(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+    {
+        return false;
+    }
+}
+
+bool IsDamageable(const void* component)
+{
+    return IsGameClass(component, 0x7db010);
+}
+
+bool DestroyedEndpoint(const std::byte* endpoint)
+{
+    __try
+    {
+        const auto* component = Field<const BYTE*>(endpoint);
+        // Characters and vehicles inherit CDamageable, separate from CDamageableObject.
+        if (!component || !IsGameClass(component, 0x6945c0))
+            return false;
+        const auto* owner = component - 4;
+        return jc2::DestroyedAnchor(Field<BYTE>(owner, 0x40), Field<float>(owner, 0xe4), Field<float>(owner, 0xe8));
     }
     __except (jc2::AccessFault(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
     {
@@ -646,13 +668,11 @@ bool IsStatue(const void* component, Point hit)
 void PullAnchor(const std::byte* endpoint, Point from, Point toward, float magnitude, bool finalPulse,
                 bool hasConstraint)
 {
-    const auto impulse = jc2::TugImpulse(from, toward, magnitude);
-    if (!impulse.x && !impulse.y && !impulse.z)
-        return;
     const auto* component = Field<const BYTE*>(endpoint);
     if (!component)
         return;
     const auto* object = component - 4;
+    const bool statue = IsStatue(component, from);
     void* body = nullptr;
     if (Field<const void*>(component) == Address(0xe3234c))
         body = Field<void*>(object, 0x90);
@@ -665,6 +685,13 @@ void PullAnchor(const std::byte* endpoint, Point from, Point toward, float magni
     else
         return;
 
+    if (statue)
+    {
+        const auto* reference = Field<const void*>(endpoint, 0x24);
+        auto* contact = Field<void*>(endpoint, 0x20);
+        if (reference && Field<LONG>(reference, 4) > 0 && contact && NativeMethod(contact, 8) == Address(0x9ac380))
+            body = contact;
+    }
     if (!body || NativeMethod(body, 0x88) != Address(0x98f6e0) || !Field<const void*>(body, 0x10))
     {
         if (finalPulse)
@@ -673,16 +700,28 @@ void PullAnchor(const std::byte* endpoint, Point from, Point toward, float magni
     }
     using Dynamic = bool(__thiscall*)(void*);
     const bool movable = reinterpret_cast<Dynamic>(Address(0x98f6e0))(body);
+    float mass = 0;
+    if (statue && movable && NativeMethod(body, 8) == Address(0x9ac380))
+    {
+        using Mass = float(__thiscall*)(void*);
+        mass = reinterpret_cast<Mass>(Address(0x9ac380))(body);
+        magnitude = jc2::StatueImpulse(magnitude, mass);
+        // Pull across the pedestal instead of driving the statue into its base.
+        toward.y = std::max(toward.y, from.y);
+    }
+    const auto impulse = jc2::TugImpulse(from, toward, magnitude);
+    if (!impulse.x && !impulse.y && !impulse.z)
+        return;
     const auto* link = Field<const void*>(body, 0x24);
     const bool breakable = link && Field<LONG>(link, 4) > 0 && NativeMethod(body, 0x8c) == Address(0x9aa830);
     if (loggingEnabled)
     {
         char message[160];
-        std::snprintf(message, sizeof(message), "%s %.1f at the anchor (statue %d, movable %d, breakable %d).\r\n",
-                      finalPulse ? "Final pull" : "Pull", magnitude, IsStatue(component, from), movable, breakable);
+        std::snprintf(message, sizeof(message), "%s %.1f at the anchor (statue %d, movable %d, breakable %d, statue mass %.1f, height %.2f).\r\n",
+                      finalPulse ? "Final pull" : "Pull", magnitude, statue, movable, breakable, mass, from.y);
         Log(message);
     }
-    if (movable && (!hasConstraint || breakable))
+    if (movable && (!hasConstraint || breakable || statue))
     {
         using ApplyImpulse = void(__thiscall*)(void*, const Point*, const Point*);
         reinterpret_cast<ApplyImpulse>(Address(0x9c00e0))(body, &impulse, &from);
@@ -1933,11 +1972,18 @@ void __fastcall UpdateAim(void* controller, void*)
                                          retractSnap.exchange(false), &Log))
                 LogOnce(MissingGrappleAudio, "Could not start or update the native grapple sound event.\r\n");
         }
-        if (pendingRelease.load() && !scoped && TryAcquireSRWLockExclusive(&wireLock))
+        if (onGameThread && !scoped && TryAcquireSRWLockExclusive(&wireLock))
         {
-            if (pendingRelease.exchange(nullptr) == player.device &&
-                jc2::PausePair(ReadWireList(player.device), Address(kWireVtable)).wire)
-                Log("Released the completed tether.\r\n");
+            const bool manual = pendingRelease.exchange(nullptr) == player.device;
+            const auto list = ReadWireList(player.device);
+            const auto* node = jc2::FindLivePair(list, Address(kWireVtable));
+            if (node && node->wire != ActiveWire(player.device))
+            {
+                const auto* first = node->wire->endpointsBegin;
+                if ((manual || DestroyedEndpoint(first) || DestroyedEndpoint(first + jc2::kEndpointSize)) &&
+                    jc2::PausePair(list, Address(kWireVtable)).wire)
+                    Log(manual ? "Released the completed tether.\r\n" : "Released the tether after anchor destruction.\r\n");
+            }
             ReleaseSRWLockExclusive(&wireLock);
         }
     }

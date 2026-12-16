@@ -7,6 +7,19 @@
 
 namespace jc2
 {
+inline bool DestroyedAnchor(unsigned destroyed, float maximum, float health)
+{
+    return destroyed == 1 && std::isfinite(maximum) && maximum > 0 && std::isfinite(health) && health <= 0;
+}
+
+inline float StatueImpulse(float magnitude, float mass)
+{
+    // Scale the pull to the statue's mass and bound the change in speed.
+    if (!std::isfinite(mass) || mass <= 0)
+        return magnitude;
+    return std::min(magnitude * std::clamp(mass / 500.0f, 1.0f, 16.0f), mass * 12.0f);
+}
+
 inline bool UseInitialTug(bool enabled, bool statueTug, bool firstStatue, bool secondStatue)
 {
     return firstStatue || secondStatue ? statueTug : enabled;

@@ -78,6 +78,8 @@ Load a save from the main menu. If diagnostics are enabled, check that the log r
 23. Choose Require Retraction. Tether a statue's head to the ground. Check that the statue stays upright until you hold Retract Tether, then falls and awards Chaos.
 24. Choose Tug on Attach and disable Initial Tug. Tether the ground to another statue. Check for an immediate pull. Try a different destructible and check that you can still pull it down manually.
 
+25. Tether a vehicle or NPC to the ground. Destroy the vehicle or defeat the NPC without retracting. Check the tether releases. Repeat with the anchors reversed and a separate grapple active.
+
 With diagnostics enabled, copy the log before restarting. The next launch with logging enabled rewrites it.
 
 To remove the mod, exit the game and remove `JC2IndependentTether.asi`, `JC2IndependentTether.ini`, and `JC2AssetComposition/mods/independent-tether.jc2mod.json`.
