@@ -6,6 +6,8 @@ For the Win32 Steam executable 1.0.0.2. Hold Grapple to mark the first anchor. R
 
 Press Crouch (Left Ctrl by default) during a reel to release Rico's grapple. Supports regular grapples, parachute reels, and Wingsuit 1.0.5 or newer.
 
+Reel Weapons enables the stock weapon selector during a grapple reel.
+
 The ASI attaches its grapple callbacks on the first update of a live player controller. Gameplay hooks install through the game's callback tables. The stock hook projectile can land while Grapple is held. Its reel events wait for release. With two anchors, the stock dual-hook action handles the second shot and completes the tether. The optional initial-tug setting adjusts the grapple device's impulse while the second anchor attaches.
 
 See [installation, controls, and compatibility](INSTALL.md).

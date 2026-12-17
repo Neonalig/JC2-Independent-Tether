@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(JC2IndependentTether VERSION 2.0.29 LANGUAGES CXX)
+project(JC2IndependentTether VERSION 2.0.30 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Build with MSVC for Win32.")
@@ -36,4 +36,10 @@ if(BUILD_TESTING)
     add_executable(PlayerLookupTests tests/PlayerLookupTests.cpp)
     target_include_directories(PlayerLookupTests PRIVATE src)
     add_test(NAME PlayerLookupTests COMMAND PlayerLookupTests)
+
+    add_executable(ReelWeaponsTests tests/ReelWeaponsTests.cpp src/RetractionAudio.cpp)
+    target_include_directories(ReelWeaponsTests PRIVATE "${JC2_COMPOSITION_SDK}")
+    target_compile_definitions(ReelWeaponsTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
+        JC2_TETHER_VERSION="${PROJECT_VERSION}")
+    add_test(NAME ReelWeaponsTests COMMAND ReelWeaponsTests)
 endif()

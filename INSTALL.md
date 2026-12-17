@@ -26,6 +26,7 @@ Edit `[Tether]` in `JC2IndependentTether.ini` and restart JC2.
 | --- | --- | --- |
 | `Retraction` | `1` | Set to `0` to disable retraction. |
 | `CancelReel` | `1` | Set to `0` to disable Independent Tether's reel cancel and prompt. Also available in the FOMOD. |
+| `ReelWeapons` | `1` | Set to `0` to disable the weapon selector during reels. Also available in the FOMOD. |
 | `RetractionSpeed` | `12.0` | Maximum retraction speed in metres per second. Range 0.25 to 40. |
 | `RetractionStrength` | `1.0` | Pull strength multiplier. Lower values take up tension more gently. Range 0.1 to 4. |
 | `InitialTug` | `1` | Set to `0` to skip the initial pull on vehicles, props and other destructibles. Manual retraction still works. |
@@ -41,6 +42,8 @@ When a native HUD interaction uses the same key, the interaction takes priority.
 Use Independent Tether 2.0.13 or newer with the standalone Wingsuit to keep fixed grapples attached through flight. Parachute Improvements retains its existing Tether integration, supported from Tether 2.0.12.
 
 Use Wingsuit 1.0.5 or newer for Cancel Reel during wingsuit grapples. Air Brake also releases a wingsuit grapple.
+
+If UI Tweaks is installed, update both mods together. With UI Tweaks 0.1.10 Preview, disable `ReelWeapons` in `JC2UITweaks.ini` to avoid overlapping selectors. With UI Tweaks 0.1.9 or earlier, disable `ReelBuffer` to prevent buffered inputs from replaying.
 
 The manifest at `JC2AssetComposition/mods/independent-tether.jc2mod.json` adds both rows and their default bindings at runtime. Use the same game-relative paths when installing through a mod manager. The reel audio comes from the installed Steam archive.
 
@@ -74,6 +77,7 @@ Load a save from the main menu. If diagnostics are enabled, check that the log r
 21. Hang under a flying helicopter and tap Grapple at the ground. Check that Rico reels toward the ground. Repeat with a completed tether and check that the tether survives.
 
 22. Tap Grapple (under 160 ms) from a wall to a roof, across to another wall and from beneath an awning. Check that the reel continues after the jump. Repeat with a completed tether.
+23. Switch weapon slots during a long reel. Repeat with a remapped binding and a controller. Disable Reel Weapons and check that stock reel input returns.
 
 23. Choose Require Retraction. Tether a statue's head to the ground. Check that the statue stays upright until you hold Retract Tether, then falls and awards Chaos.
 24. Choose Tug on Attach and disable Initial Tug. Tether the ground to another statue. Check for an immediate pull. Try a different destructible and check that you can still pull it down manually.

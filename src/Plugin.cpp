@@ -1,4 +1,7 @@
 #include "JC2Controls.h"
+#include "JC2Callbacks.h"
+#include "JC2GameplayPatches.h"
+#include "JC2Gameplay.h"
 #include "JC2Grapple.h"
 #include "JC2Workers.h"
 #include "JC2Logging.h"
@@ -66,6 +69,8 @@ HANDLE logFile = INVALID_HANDLE_VALUE;
 bool loggingEnabled = false;
 bool retractionEnabled = true;
 bool cancelReelEnabled = true;
+bool reelWeaponsEnabled = true;
+std::atomic<bool> reelWeaponsInstalled{};
 bool initialTug = true;
 bool statueTug{};
 bool cancelReelPressed;
@@ -179,6 +184,7 @@ void LoadSettings()
         return;
     retractionEnabled = GetPrivateProfileIntW(L"Tether", L"Retraction", 1, path) != 0;
     cancelReelEnabled = GetPrivateProfileIntW(L"Tether", L"CancelReel", 1, path) != 0;
+    reelWeaponsEnabled = GetPrivateProfileIntW(L"Tether", L"ReelWeapons", 1, path) != 0;
     initialTug = GetPrivateProfileIntW(L"Tether", L"InitialTug", 1, path) != 0;
     statueTug = !retractionEnabled || GetPrivateProfileIntW(L"Tether", L"StatueTug", 0, path) != 0;
     retractSpeed = ReadTetherFloat(path, L"RetractionSpeed", 12.0f, 0.25f, 40.0f);
@@ -1533,6 +1539,78 @@ bool IsReeling(unsigned movement)
         [movement](std::uint32_t state) { return movement == Field<unsigned>(Address(state)); });
 }
 
+bool LocalReel(const BYTE* owner)
+{
+    return reelWeaponsInstalled && owner && jc2::ReadGameplayState(image).Active() &&
+        LocalPlayer().character == owner && IsReeling(MovementState(owner));
+}
+
+template<DWORD Stock>
+bool __fastcall ReelPermission(BYTE* owner, void*)
+{
+    using Check = bool(__thiscall*)(BYTE*);
+    return LocalReel(owner) || reinterpret_cast<Check>(Address(Stock))(owner);
+}
+
+bool __fastcall EquipReelWeapon(BYTE* owner, void*, unsigned slot, bool force)
+{
+    using Equip = bool(__thiscall*)(BYTE*, unsigned, bool);
+    const auto equip = reinterpret_cast<Equip>(Address(0x54bce0));
+    const bool reelSlot = slot >= 1 && slot <= 4 && LocalReel(owner);
+    const bool equipped = equip(owner, slot, force || reelSlot);
+    if (reelSlot && equipped)
+        Log("Accepted a weapon switch during the reel.\r\n");
+    return equipped;
+}
+
+using ReelUpdate = bool(__thiscall*)(BYTE*, BYTE* const*, BYTE*, float);
+constexpr DWORD kReelUpdate = 0x6b8890;
+constexpr DWORD kReelUpdateSlot = 0xec7850;
+
+bool __fastcall UpdateReel(BYTE* reel, void*, BYTE* const* actor, BYTE* input, float dt)
+{
+    using UpdateSelector = void(__thiscall*)(BYTE*, BYTE*, BYTE*);
+    auto* owner = actor && *actor ? *actor - 0xf0 : nullptr;
+    // The active pull already updates the selector.
+    if (input && Field<unsigned>(reel, 0x34) != 1 && LocalReel(owner) &&
+        Field<BYTE*>(owner, 0x484) && Field<BYTE*>(owner, 0xa34))
+    {
+        for (const unsigned action : {0x72u, 0x73u, 0x74u, 0x75u, 0x11u, 0x12u})
+        {
+            if (InputPhase(input, action) != 2)
+                continue;
+            reinterpret_cast<UpdateSelector>(Address(0x5dd210))(reel + 0x54, owner, input);
+            Log("Forwarded weapon input to the native reel selector.\r\n");
+            break;
+        }
+    }
+    return reinterpret_cast<ReelUpdate>(Address(kReelUpdate))(reel, actor, input, dt);
+}
+
+bool InstallReelWeapons()
+{
+    auto** slot = reinterpret_cast<void**>(Address(kReelUpdateSlot));
+    auto* stock = Address(kReelUpdate);
+    auto* hook = reinterpret_cast<void*>(&UpdateReel);
+    if (!jc2::ReplaceCallback(slot, stock, hook))
+        return false;
+    // These calls belong to the stock selector, so movement permissions elsewhere stay intact.
+    jc2::Patch calls[]{
+        {0x5dd4b7, reinterpret_cast<const void*>(&ReelPermission<0x605b80>), 0xe8, {0xe8, 0xc4, 0x86, 0x02, 0}, 5},
+        {0x5dd561, reinterpret_cast<const void*>(&ReelPermission<0x6ff620>), 0xe8, {0xe8, 0xba, 0x20, 0x12, 0}, 5},
+        {0x5dd802, reinterpret_cast<const void*>(&ReelPermission<0x80f930>), 0xe8, {0xe8, 0x29, 0x21, 0x23, 0}, 5},
+        {0x5dd81c, reinterpret_cast<const void*>(&EquipReelWeapon), 0xe8, {0xe8, 0xbf, 0xe4, 0xf6, 0xff}, 5},
+    };
+    jc2::HookTiming timing;
+    if (!jc2::WriteGameplayPatches(image, calls, true, timing))
+    {
+        jc2::ReplaceCallback(slot, hook, stock);
+        return false;
+    }
+    reelWeaponsInstalled = true;
+    return true;
+}
+
 // ReleaseWire may leave the reel state active until the next movement update.
 struct ReelDrop
 {
@@ -2154,6 +2232,8 @@ bool WaitForPlayer()
     Log(InstallCallbacks(aim)
         ? "Live player found. Waiting for the native player controller update.\r\n"
         : "Independent Tether: player controller callback slot is unavailable.\r\n");
+    if (reelWeaponsEnabled)
+        Log(InstallReelWeapons() ? "Reel weapon switching enabled.\r\n" : "Unsupported reel weapon selector.\r\n");
     return false;
 }
 }
