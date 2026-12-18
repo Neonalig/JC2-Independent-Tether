@@ -1,3 +1,4 @@
+#include "JC2Settings.h"
 #include "JC2Controls.h"
 #include "JC2Callbacks.h"
 #include "JC2GameplayPatches.h"
@@ -180,16 +181,15 @@ void LoadSettings()
         return;
     ++filename;
     const size_t capacity = ARRAYSIZE(path) - (filename - path);
-    if (wcscpy_s(filename, capacity, L"JC2IndependentTether.ini") != 0)
-        return;
-    retractionEnabled = GetPrivateProfileIntW(L"Tether", L"Retraction", 1, path) != 0;
-    cancelReelEnabled = GetPrivateProfileIntW(L"Tether", L"CancelReel", 1, path) != 0;
-    reelWeaponsEnabled = GetPrivateProfileIntW(L"Tether", L"ReelWeapons", 1, path) != 0;
-    initialTug = GetPrivateProfileIntW(L"Tether", L"InitialTug", 1, path) != 0;
-    statueTug = !retractionEnabled || GetPrivateProfileIntW(L"Tether", L"StatueTug", 0, path) != 0;
-    retractSpeed = ReadTetherFloat(path, L"RetractionSpeed", 12.0f, 0.25f, 40.0f);
-    retractStrength = ReadTetherFloat(path, L"RetractionStrength", 1.0f, 0.1f, 4.0f);
-    loggingEnabled = jc2::logging::Enabled(path, L"Tether");
+    const auto config = jc2::SettingsFile(std::filesystem::path(path).parent_path(), "jc2.independent-tether", L"JC2IndependentTether.ini");
+    retractionEnabled = GetPrivateProfileIntW(L"Tether", L"Retraction", 1, config.c_str()) != 0;
+    cancelReelEnabled = GetPrivateProfileIntW(L"Tether", L"CancelReel", 1, config.c_str()) != 0;
+    reelWeaponsEnabled = GetPrivateProfileIntW(L"Tether", L"ReelWeapons", 1, config.c_str()) != 0;
+    initialTug = GetPrivateProfileIntW(L"Tether", L"InitialTug", 1, config.c_str()) != 0;
+    statueTug = !retractionEnabled || GetPrivateProfileIntW(L"Tether", L"StatueTug", 0, config.c_str()) != 0;
+    retractSpeed = ReadTetherFloat(config.c_str(), L"RetractionSpeed", 12.0f, 0.25f, 40.0f);
+    retractStrength = ReadTetherFloat(config.c_str(), L"RetractionStrength", 1.0f, 0.1f, 4.0f);
+    loggingEnabled = jc2::logging::Enabled(config.c_str(), L"Tether");
     if (loggingEnabled && wcscpy_s(filename, capacity, L"JC2IndependentTether.log") == 0)
     {
         logFile = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,

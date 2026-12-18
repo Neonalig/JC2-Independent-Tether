@@ -1,6 +1,8 @@
 # Install
 
-Requires Just Cause 2 for Steam, Win32 executable 1.0.0.2, and a Win32 ASI loader that calls `InitializeASI`. Requires Asset Composition 0.7.6 or later.
+Install Asset Composition 0.9.2 or later. Open **Mods** in the main or pause menu, choose this mod, accept changes and restart JC2. For manual installation, extract the game files beside JustCause2.exe, skipping the fomod folder. Settings are saved per profile.
+
+Requires Just Cause 2 for Steam, Win32 executable 1.0.0.2, and a Win32 ASI loader that calls `InitializeASI`. Requires Asset Composition 0.9.2 or later.
 
 1. Exit Just Cause 2.
 2. Install and enable JC2 Asset Composition.

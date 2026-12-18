@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(JC2IndependentTether VERSION 2.0.30 LANGUAGES CXX)
+project(JC2IndependentTether VERSION 2.0.36 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Build with MSVC for Win32.")
@@ -18,7 +18,6 @@ target_compile_definitions(JC2IndependentTether PRIVATE WIN32_LEAN_AND_MEAN NOMI
 target_link_options(JC2IndependentTether PRIVATE "/PDBALTPATH:JC2IndependentTether.pdb")
 set_target_properties(JC2IndependentTether PROPERTIES SUFFIX ".asi")
 install(TARGETS JC2IndependentTether LIBRARY DESTINATION .)
-install(FILES INSTALL.md JC2IndependentTether.ini DESTINATION .)
 install(FILES LICENSE DESTINATION . RENAME JC2IndependentTether-License.txt)
 install(FILES JC2MapViewer-License.txt DESTINATION . RENAME JC2IndependentTether-MapViewer-License.txt)
 install(FILES independent-tether.jc2mod.json DESTINATION JC2AssetComposition/mods)
@@ -43,3 +42,6 @@ if(BUILD_TESTING)
         JC2_TETHER_VERSION="${PROJECT_VERSION}")
     add_test(NAME ReelWeaponsTests COMMAND ReelWeaponsTests)
 endif()
+
+include("${CMAKE_CURRENT_SOURCE_DIR}/../Asset Composition/sdk/JC2Settings.cmake")
+jc2_install_settings("${CMAKE_CURRENT_SOURCE_DIR}/jc2.independent-tether.jc2settings.json")
