@@ -29,7 +29,7 @@ Edit `[Tether]` in `JC2IndependentTether.ini` and restart JC2.
 | `Retraction` | `1` | Set to `0` to disable retraction. |
 | `CancelReel` | `1` | Set to `0` to disable Independent Tether's reel cancel and prompt. Also available in the FOMOD. |
 | `ReelWeapons` | `1` | Set to `0` to disable the weapon selector during reels. Also available in the FOMOD. |
-| `RetractionSpeed` | `12.0` | Maximum retraction speed in metres per second. Range 0.25 to 40. |
+| `RetractionSpeed` | `12` | Maximum retraction speed in metres per second. Range 1 to 30 in the Mods menu, 0.25 to 40 in the INI. |
 | `RetractionStrength` | `1.0` | Pull strength multiplier. Lower values take up tension more gently. Range 0.1 to 4. |
 | `InitialTug` | `1` | Set to `0` to skip the initial pull on vehicles, props and other destructibles. Manual retraction still works. |
 | `StatueTug` | `0` | Baby Panay statues only. Choose Require Retraction (`0`) or Tug on Attach (`1`). Statues tug on attachment when retraction is disabled. |
