@@ -22,7 +22,7 @@ While gripping a wall or hanging, tap Grapple to jump and reel. Hold for 160 ms 
 
 ## Tether Settings
 
-Edit `[Tether]` in `JC2IndependentTether.ini` and restart JC2.
+Edit `[Tether]` in `JC2IndependentTether.ini`. `RetractionSpeed`, `RetractionStrength`, `InitialTug`, `StatueTug` and `StructurePull` apply within a second. Restart JC2 for the others.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
@@ -91,7 +91,7 @@ Load a save from the main menu. If diagnostics are enabled, check that the log r
 
 27. Pull a statue down with Retract Tether. Check that it shatters when it lands, clears from the map and awards Chaos and completion. Repeat with Tug on Attach.
 
-28. Tether a broadcast tower to the ground and hold Retract Tether until the tether snaps. Check that the tower is destroyed and counts as sabotage. Switch Pull Down Structures to Disabled, restart, and check that the next tower resists.
+28. Tether a broadcast tower to the ground and hold Retract Tether until the tether snaps. Check that the tower is destroyed and counts as sabotage. Switch Pull Down Structures to Disabled in the Mods menu without restarting and check that the next tower resists.
 
 29. Tether a vehicle, then destroy it. Repeat by tethering an NPC and killing them. Check that the tether snap sound plays as the tether releases.
 

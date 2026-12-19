@@ -2337,6 +2337,24 @@ void* TetherSoundSystem()
     }
 }
 
+/// <summary>Applies saved changes to the live settings.</summary>
+/// <remarks>Player controller thread only. Reads the settings file at most once a second.</remarks>
+void RefreshSettings()
+{
+    static DWORD nextRead{};
+    const DWORD now = GetTickCount();
+    if (static_cast<LONG>(now - nextRead) < 0 || settingsPath.empty())
+        return;
+    nextRead = now + 1000;
+    if (!ReadLiveSettings(settingsPath.c_str()) || !loggingEnabled)
+        return;
+    char message[220];
+    std::snprintf(message, sizeof(message),
+                  "Applied saved settings: initial tug %d, statue tug %d, pull down structures %d, speed %.2f, strength %.2f.\r\n",
+                  initialTug.load(), statueTug.load(), structurePull.load(), retractSpeed.load(), retractStrength.load());
+    Log(message);
+}
+
 void __fastcall UpdateAim(void* controller, void*)
 {
     const jc2::HandlerScope handler("IndependentTether::UpdateAim");
@@ -2379,6 +2397,7 @@ void __fastcall UpdateAim(void* controller, void*)
             static_cast<DWORD>(InterlockedCompareExchange(&gameThread, 0, 0));
         if (onGameThread)
         {
+            RefreshSettings();
             UpdateFallingStatues();
             if (cancelReelEnabled)
                 SampleReelCancel(input);
