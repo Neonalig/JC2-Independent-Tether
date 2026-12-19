@@ -1,8 +1,8 @@
 # Install
 
-Install Asset Composition 0.9.2 or later. Open **Mods** in the main or pause menu, choose this mod, accept changes and restart JC2. For manual installation, extract the game files beside JustCause2.exe, skipping the fomod folder. Settings are saved per profile.
+Install Asset Composition 0.11.0 or later. Open **Mods** in the main or pause menu, choose this mod, accept changes and restart JC2. For manual installation, extract the game files beside JustCause2.exe, skipping the fomod folder. Settings are saved per profile.
 
-Requires Just Cause 2 for Steam, Win32 executable 1.0.0.2, and a Win32 ASI loader that calls `InitializeASI`. Requires Asset Composition 0.9.2 or later.
+Requires Just Cause 2 for Steam, Win32 executable 1.0.0.2, and a Win32 ASI loader that calls `InitializeASI`. Requires Asset Composition 0.11.0 or later.
 
 1. Exit Just Cause 2.
 2. Install and enable JC2 Asset Composition.
@@ -22,7 +22,7 @@ While gripping a wall or hanging, tap Grapple to jump and reel. Hold for 160 ms 
 
 ## Tether Settings
 
-Edit `[Tether]` in `JC2IndependentTether.ini`. `RetractionSpeed`, `RetractionStrength`, `InitialTug`, `StatueTug` and `StructurePull` apply within a second. Restart JC2 for the others.
+Change these in the Mods menu. Saved changes apply on resume, or once Rico finishes a reel or retraction. Edits made directly to `[Tether]` in `JC2IndependentTether.ini` apply after a restart.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
@@ -67,20 +67,20 @@ Load a save from the main menu. If diagnostics are enabled, check that the log r
 9. Tether two free vehicles and hold Retract Tether. Both vehicles should move inward. Release the key midway and check that the tether stops shortening.
 10. Tether a vehicle to a wall and retract while hanging from a building. The vehicle should move toward the wall and Rico should stay attached to the building.
 11. Reel a box into a wall and keep holding after it wedges. Check that the player grapple reel loop speeds up before the tether snaps. Repeat with a vehicle wedged against a wall and with two fixed anchors.
-12. Restart with `Retraction=0` and check that Retract Tether has no effect.
-13. Restart with `InitialTug=0` and attach a vehicle to a wall. The second anchor should join without a lurch. Drive away until the rope runs out of slack.
+12. Disable Retract Tether in the Mods menu without restarting and check that Retract Tether has no effect. Enable it again and check that retraction works.
+13. Disable Initial Tug in the Mods menu and attach a vehicle to a wall. The second anchor should join without a lurch. Drive away until the rope runs out of slack.
 14. Try lower speed and strength settings. Check that retraction takes longer and pulls more gently.
 15. Bind a tether action and a contextual interaction to the same key. With a completed tether active, press the key at the interaction prompt, then away from the prompt. Check that the first press performs the interaction and the second uses the tether action. Repeat for both tether actions.
 16. Start a regular grapple reel with a completed tether active. Check that Left Ctrl releases Rico's grapple and the completed tether stays connected. Repeat with a moving target and while reeling from a wall.
 17. Cancel while the parachute is pulling Rico toward an anchor, then repeat after pressing Reel In. With Parachute Improvements, repeat with Rope Swing enabled.
 18. Install Wingsuit 1.0.5 or newer. Grapple a fixed anchor during flight and cancel the reel. Check that the wingsuit stays deployed and the cable stays detached.
 19. With Falling Control 1.0.3 or newer and Speed Based Entry enabled, cancel a roof grapple. Check for an upright drop and normal landing.
-20. Rebind Crouch. Check that Cancel Reel shows the new key and clears on release. Restart with `CancelReel=0` or choose Disabled in the FOMOD and check that the mod's reel cancel and prompt are disabled.
+20. Rebind Crouch. Check that Cancel Reel shows the new key and clears on release. Disable Cancel Reel in the Mods menu without restarting and check that the mod's reel cancel and prompt are disabled.
 
 21. Hang under a flying helicopter and tap Grapple at the ground. Check that Rico reels toward the ground. Repeat with a completed tether and check that the tether survives.
 
 22. Tap Grapple (under 160 ms) from a wall to a roof, across to another wall and from beneath an awning. Check that the reel continues after the jump. Repeat with a completed tether.
-23. Switch weapon slots during a long reel. Repeat with a remapped binding and a controller. Disable Reel Weapons and check that stock reel input returns.
+23. Switch weapon slots during a long reel. Repeat with a remapped binding and a controller. Disable Reel Weapons in the Mods menu without restarting and check that stock reel input returns.
 
 23. Choose Require Retraction. Tether a statue's head to the ground. Check that the statue stays upright until you hold Retract Tether, then falls and awards Chaos.
 24. Choose Tug on Attach and disable Initial Tug. Tether the ground to another statue. Check for an immediate pull. Try a different destructible and check that you can still pull it down manually.
@@ -94,6 +94,10 @@ Load a save from the main menu. If diagnostics are enabled, check that the log r
 28. Tether a broadcast tower to the ground and hold Retract Tether until the tether snaps. Check that the tower is destroyed and counts as sabotage. Switch Pull Down Structures to Disabled in the Mods menu without restarting and check that the next tower resists.
 
 29. Tether a vehicle, then destroy it. Repeat by tethering an NPC and killing them. Check that the tether snap sound plays as the tether releases.
+
+30. Open the pause menu mid-reel, toggle Cancel Reel and Reel Weapons, save and resume. Check that the reel finishes normally and the new settings apply after it. With Diagnostic Logging on, the log reports `Applied saved settings`.
+
+31. Enable Diagnostic Logging in the Mods menu mid-session and check that `JC2IndependentTether.log` starts recording without a restart.
 
 With diagnostics enabled, copy the log before restarting. The next launch with logging enabled rewrites it.
 

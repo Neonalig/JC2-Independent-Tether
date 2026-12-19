@@ -67,11 +67,12 @@ using ReleaseWire = void(__thiscall*)(void*);
 using KeepPivot = bool(__cdecl*)(const void*, const void*, const void*);
 
 BYTE* image;
-HANDLE logFile = INVALID_HANDLE_VALUE;
-bool loggingEnabled = false;
-bool retractionEnabled = true;
-bool cancelReelEnabled = true;
-bool reelWeaponsEnabled = true;
+jc2::logging::Live tetherLog;
+jc2::LiveSettings liveSettings{"jc2.independent-tether"};
+bool settingsPending;
+std::atomic<bool> retractionEnabled{true};
+std::atomic<bool> cancelReelEnabled{true};
+std::atomic<bool> reelWeaponsEnabled{true};
 std::atomic<bool> reelWeaponsInstalled{};
 std::atomic<bool> initialTug{true};
 std::atomic<bool> statueTug{};
@@ -154,8 +155,7 @@ using jc2::Field;
 
 void Log(const char* message)
 {
-    if (loggingEnabled)
-        jc2::logging::Write(logFile, message);
+    tetherLog.Write(message);
 }
 
 float ReadTetherFloat(const wchar_t* path, const wchar_t* key, float fallback, float low, float high)
@@ -177,12 +177,21 @@ float ReadTetherFloat(const wchar_t* path, const wchar_t* key, float fallback, f
 /// <returns>True when any value changed.</returns>
 bool ReadLiveSettings(const wchar_t* config)
 {
+    const bool retraction = GetPrivateProfileIntW(L"Tether", L"Retraction", 1, config) != 0;
+    const bool cancel = GetPrivateProfileIntW(L"Tether", L"CancelReel", 1, config) != 0;
+    const bool weapons = GetPrivateProfileIntW(L"Tether", L"ReelWeapons", 1, config) != 0;
+    const bool logging = jc2::logging::Enabled(config, L"Tether");
     const bool tug = GetPrivateProfileIntW(L"Tether", L"InitialTug", 1, config) != 0;
-    const bool statue = !retractionEnabled || GetPrivateProfileIntW(L"Tether", L"StatueTug", 0, config) != 0;
+    const bool statue = !retraction || GetPrivateProfileIntW(L"Tether", L"StatueTug", 0, config) != 0;
     const bool structures = GetPrivateProfileIntW(L"Tether", L"StructurePull", 1, config) != 0;
     const float speed = ReadTetherFloat(config, L"RetractionSpeed", 12.0f, 0.25f, 40.0f);
     const float strength = ReadTetherFloat(config, L"RetractionStrength", 1.0f, 0.1f, 4.0f);
-    bool changed = initialTug.exchange(tug) != tug;
+    bool changed = retractionEnabled.exchange(retraction) != retraction;
+    changed |= cancelReelEnabled.exchange(cancel) != cancel;
+    changed |= reelWeaponsEnabled.exchange(weapons) != weapons;
+    changed |= tetherLog.Enabled() != logging;
+    tetherLog.Enable(logging);
+    changed |= initialTug.exchange(tug) != tug;
     changed |= statueTug.exchange(statue) != statue;
     changed |= structurePull.exchange(structures) != structures;
     changed |= retractSpeed.exchange(speed) != speed;
@@ -203,16 +212,9 @@ void LoadSettings()
     const size_t capacity = ARRAYSIZE(path) - (filename - path);
     const auto config = jc2::SettingsFile(std::filesystem::path(path).parent_path(), "jc2.independent-tether", L"JC2IndependentTether.ini");
     settingsPath = config;
-    retractionEnabled = GetPrivateProfileIntW(L"Tether", L"Retraction", 1, config.c_str()) != 0;
-    cancelReelEnabled = GetPrivateProfileIntW(L"Tether", L"CancelReel", 1, config.c_str()) != 0;
-    reelWeaponsEnabled = GetPrivateProfileIntW(L"Tether", L"ReelWeapons", 1, config.c_str()) != 0;
+    if (wcscpy_s(filename, capacity, L"JC2IndependentTether.log") == 0)
+        tetherLog.Begin(path, jc2::logging::Enabled(config.c_str(), L"Tether"));
     ReadLiveSettings(config.c_str());
-    loggingEnabled = jc2::logging::Enabled(config.c_str(), L"Tether");
-    if (loggingEnabled && wcscpy_s(filename, capacity, L"JC2IndependentTether.log") == 0)
-    {
-        logFile = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
-                              FILE_ATTRIBUTE_NORMAL, nullptr);
-    }
 }
 
 const jc2::ControlsV2* controls{};
@@ -224,7 +226,7 @@ bool InteractionUsesTetherKey(unsigned action)
 
 void LogOnce(Trace trace, const char* message)
 {
-    if (loggingEnabled && !(InterlockedOr(&observed, trace) & trace))
+    if (tetherLog.Enabled() && !(InterlockedOr(&observed, trace) & trace))
         Log(message);
 }
 
@@ -349,7 +351,7 @@ enum class ScopeKind { Aim, Availability, Fire, Impact };
 
 void TraceCallback(ScopeKind kind)
 {
-    if (kind == ScopeKind::Aim || !loggingEnabled)
+    if (kind == ScopeKind::Aim || !tetherLog.Enabled())
         return;
 
     const Trace trace = kind == ScopeKind::Fire ? LocalFire :
@@ -719,7 +721,7 @@ float LethalDamage(const BYTE* owner, int& type)
     {
         const auto* entry = owner + 0x78 + candidate * 0xc;
         const float amount = jc2::LethalDamage(Field<float>(entry), Field<float>(entry, 4), Field<WORD>(entry, 8), health);
-        if (loggingEnabled)
+        if (tetherLog.Enabled())
         {
             char message[180];
             std::snprintf(message, sizeof(message), "Damage type %d filter: threshold %.1f, multiplier %.2f, bypass %u, mode %u.\r\n",
@@ -737,7 +739,7 @@ float LethalDamage(const BYTE* owner, int& type)
 
 void LogGeometryStage(const char* when, const BYTE* geometry)
 {
-    if (!loggingEnabled)
+    if (!tetherLog.Enabled())
         return;
     const auto* begin = Field<const BYTE*>(geometry, 0xcc);
     const auto* end = Field<const BYTE*>(geometry, 0xd0);
@@ -800,7 +802,7 @@ bool DestroyReceiver(const BYTE* object, const BYTE* owner, const char* what)
     if ((damage != Address(0x68d3e0) && damage != Address(0x6dc9b0) && damage != Address(0x681480)) ||
         !jc2::CanBreakStatue(Field<BYTE>(owner, 0x40), Field<BYTE>(owner, 0x41), Field<float>(owner, 0xe4), health))
     {
-        if (loggingEnabled)
+        if (tetherLog.Enabled())
         {
             std::snprintf(message, sizeof(message),
                           "Skipped a protected or unsupported %s owner (vtable %08lX, destroyed %d, invulnerable %d, health %.1f/%.1f).\r\n",
@@ -814,7 +816,7 @@ bool DestroyReceiver(const BYTE* object, const BYTE* owner, const char* what)
     const float amount = LethalDamage(owner, type);
     if (!(amount > 0))
     {
-        if (loggingEnabled)
+        if (tetherLog.Enabled())
         {
             std::snprintf(message, sizeof(message), "The %s ignores impact, physics and explosion damage.\r\n", what);
             Log(message);
@@ -828,7 +830,7 @@ bool DestroyReceiver(const BYTE* object, const BYTE* owner, const char* what)
         using Update = void(__thiscall*)(const void*);
         reinterpret_cast<Update>(Address(0x878d40))(object + 4);
     }
-    if (loggingEnabled)
+    if (tetherLog.Enabled())
     {
         std::snprintf(message, sizeof(message),
                       "Destroying the %s: type %d damage %.1f dealt %.1f, health %.1f to %.1f (destroyed %d, flags %08lX).\r\n",
@@ -894,7 +896,7 @@ void UpdateFallingStatues()
                 done = state != jc2::StatueFall::State::Falling;
                 if (done)
                 {
-                    if (loggingEnabled)
+                    if (tetherLog.Enabled())
                     {
                         char message[200];
                         std::snprintf(message, sizeof(message),
@@ -950,7 +952,7 @@ bool CheckRigidProp(const jc2::Wire* wire, const std::byte* endpoint, const BYTE
                 DestroyReceiver(component - 4, owner, "structure");
             destroyed = DestroyedOwner(owner);
         }
-        else if (requested && loggingEnabled)
+        else if (requested && tetherLog.Enabled())
         {
             char message[120];
             std::snprintf(message, sizeof(message), "The anchor's damage owner is not damageable (vtable %08lX).\r\n",
@@ -1070,7 +1072,7 @@ void PullAnchor(const jc2::Wire* wire, const std::byte* endpoint, Point from, Po
         return;
     const auto* link = Field<const void*>(body, 0x24);
     const bool breakable = link && Field<LONG>(link, 4) > 0 && NativeMethod(body, 0x8c) == Address(0x9aa830);
-    if (loggingEnabled)
+    if (tetherLog.Enabled())
     {
         char message[160];
         std::snprintf(message, sizeof(message), "%s %.1f at the anchor (statue %d, movable %d, breakable %d, statue mass %.1f, height %.2f).\r\n",
@@ -1122,7 +1124,7 @@ void UpdateRetraction(jc2::Wire* wire, float dt)
         retraction.Begin(distance);
         retractLimit = hasConstraint ? *limit : distance;
         retractionStarted = true;
-        if (loggingEnabled)
+        if (tetherLog.Enabled())
         {
             const auto componentType = [](const std::byte* endpoint) {
                 const auto* component = Field<const void*>(endpoint);
@@ -1170,7 +1172,7 @@ void UpdateRetraction(jc2::Wire* wire, float dt)
         InterlockedExchange(reinterpret_cast<volatile LONG*>(&wire->life), 0);
         retractSnap.store(true);
         retractionStarted = false;
-        if (loggingEnabled)
+        if (tetherLog.Enabled())
         {
             char message[160];
             std::snprintf(message, sizeof(message), "The tether snapped after %.2f s stalled at %.2f m (solver limit %.2f m).\r\n",
@@ -1182,7 +1184,7 @@ void UpdateRetraction(jc2::Wire* wire, float dt)
 
 void LogStockRetractionEnd(const char* observedAt)
 {
-    if (!loggingEnabled)
+    if (!tetherLog.Enabled())
         return;
     char message[200];
     std::snprintf(message, sizeof(message),
@@ -1425,7 +1427,7 @@ void TraceVehicleWire(const jc2::Player& player)
 
 void LogAnchor(const char* label, const char* kind, const void* object, const Point& hit, const void* character)
 {
-    if (!loggingEnabled)
+    if (!tetherLog.Enabled())
         return;
     const auto rico = Field<Point>(character, 0x18c);
     char message[256];
@@ -1467,7 +1469,7 @@ void ReplayParkedHook(const jc2::Player& player, const void* wire)
     }
     if (started)
     {
-        if (loggingEnabled && movement != lastWallLaunchState)
+        if (tetherLog.Enabled() && movement != lastWallLaunchState)
         {
             char message[118];
             std::snprintf(message, sizeof(message), "Wall grapple launch entered movement state %08lX.\r\n",
@@ -1548,7 +1550,7 @@ void ReplayParkedHook(const jc2::Player& player, const void* wire)
             Log("The movement layer removed the parked wire during the reel transition.\r\n");
             return;
         }
-        if (loggingEnabled)
+        if (tetherLog.Enabled())
         {
             vehicleTrace = {player.device, wire, GetTickCount(), MovementState(player.character), true};
             const auto rico = Field<Point>(player.character, 0x18c);
@@ -1632,7 +1634,7 @@ void ReplayHookHit(const jc2::Player& player)
         }
     }
     wallReelStarted.store(0);
-    if (loggingEnabled)
+    if (tetherLog.Enabled())
     {
         char message[112];
         std::snprintf(message, sizeof(message), "Grapple released. Movement state %08X rejected the native reel.\r\n",
@@ -1780,7 +1782,7 @@ bool IsReeling(unsigned movement)
 
 bool LocalReel(const BYTE* owner)
 {
-    return reelWeaponsInstalled && owner && jc2::ReadGameplayState(image).Active() &&
+    return reelWeaponsInstalled && reelWeaponsEnabled && owner && jc2::ReadGameplayState(image).Active() &&
         LocalPlayer().character == owner && IsReeling(MovementState(owner));
 }
 
@@ -2028,7 +2030,7 @@ bool __fastcall UpdateFire(void* action, void*, const void* reference, void* inp
         {
             // Let JC2 own the jump, projectile, impact and reel as one action.
             grappleAction.store(nullptr);
-            if (loggingEnabled)
+            if (tetherLog.Enabled())
                 wallTapAt.store(now);
             Log("Wall tap. Using the native wall launch and impact.\r\n");
             return native(action, reference, input, dt);
@@ -2152,7 +2154,7 @@ void ProcessHookContact(void* hook, const void* hit, const void* object, NativeC
     const auto* owner = Field<const void*>(hook, 0xe4);
     const WireScope scope(player, owner, ScopeKind::Impact);
     const bool local = player.device && owner == player.character;
-    const bool trace = loggingEnabled && local && hit;
+    const bool trace = tetherLog.Enabled() && local && hit;
     const auto* expected = dualShotWire.load();
     const auto* hitObject = local && hit && object ? Field<const void*>(object) : nullptr;
     const auto position = local && hit ? Field<Point>(hit) : Point{};
@@ -2337,21 +2339,22 @@ void* TetherSoundSystem()
     }
 }
 
-/// <summary>Applies saved changes to the live settings.</summary>
-/// <remarks>Player controller thread only. Reads the settings file at most once a second.</remarks>
-void RefreshSettings()
+/// <summary>Applies settings saved in the Mods menu once the player is not reeling or retracting.</summary>
+/// <remarks>Player controller thread only.</remarks>
+void RefreshSettings(const jc2::Player& player)
 {
-    static DWORD nextRead{};
-    const DWORD now = GetTickCount();
-    if (static_cast<LONG>(now - nextRead) < 0 || settingsPath.empty())
+    settingsPending |= liveSettings.Changed();
+    if (!settingsPending || settingsPath.empty() || retractWire.load() || IsReeling(MovementState(player.character)))
         return;
-    nextRead = now + 1000;
-    if (!ReadLiveSettings(settingsPath.c_str()) || !loggingEnabled)
+    settingsPending = false;
+    if (!ReadLiveSettings(settingsPath.c_str()) || !tetherLog.Enabled())
         return;
-    char message[220];
+    char message[320];
     std::snprintf(message, sizeof(message),
-                  "Applied saved settings: initial tug %d, statue tug %d, pull down structures %d, speed %.2f, strength %.2f.\r\n",
-                  initialTug.load(), statueTug.load(), structurePull.load(), retractSpeed.load(), retractStrength.load());
+                  "Applied saved settings: retraction %d, cancel reel %d, reel weapons %d, initial tug %d, statue tug %d, "
+                  "pull down structures %d, speed %.2f, strength %.2f.\r\n",
+                  retractionEnabled.load(), cancelReelEnabled.load(), reelWeaponsEnabled.load(), initialTug.load(),
+                  statueTug.load(), structurePull.load(), retractSpeed.load(), retractStrength.load());
     Log(message);
 }
 
@@ -2397,7 +2400,7 @@ void __fastcall UpdateAim(void* controller, void*)
             static_cast<DWORD>(InterlockedCompareExchange(&gameThread, 0, 0));
         if (onGameThread)
         {
-            RefreshSettings();
+            RefreshSettings(player);
             UpdateFallingStatues();
             if (cancelReelEnabled)
                 SampleReelCancel(input);
@@ -2495,15 +2498,14 @@ bool WaitForPlayer()
     controls = jc2::GetControlsV2();
     if (!controls)
     {
-        Log("Independent Tether requires Asset Composition 0.7.6 or later.\r\n");
+        Log("Independent Tether requires Asset Composition 0.11.0 or later.\r\n");
         return false;
     }
     const Callback aim[]{{"Aim", 0xe4cd68, kAim, reinterpret_cast<void*>(&UpdateAim), &nextAim}};
     Log(InstallCallbacks(aim)
         ? "Live player found. Waiting for the native player controller update.\r\n"
         : "Independent Tether: player controller callback slot is unavailable.\r\n");
-    if (reelWeaponsEnabled)
-        Log(InstallReelWeapons() ? "Reel weapon switching enabled.\r\n" : "Unsupported reel weapon selector.\r\n");
+    Log(InstallReelWeapons() ? "Reel weapon switching attached.\r\n" : "Unsupported reel weapon selector.\r\n");
     return false;
 }
 }
@@ -2559,7 +2561,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     const auto schedule = jc2::WorkerScheduler();
     if (!schedule)
     {
-        Log("Independent Tether requires Asset Composition 0.7.6 or later.\r\n");
+        Log("Independent Tether requires Asset Composition 0.11.0 or later.\r\n");
         return;
     }
     if (!initialTug)

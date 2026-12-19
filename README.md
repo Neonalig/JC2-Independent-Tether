@@ -12,7 +12,7 @@ The ASI attaches its grapple callbacks on the first update of a live player cont
 
 See [installation, controls, and compatibility](INSTALL.md).
 
-Requires Asset Composition 0.7.6 or later. Asset Composition shows the Cancel Reel prompt and adds two tether actions to Key Mapping.
+Requires Asset Composition 0.11.0 or later. Asset Composition shows the Cancel Reel prompt and adds two tether actions to Key Mapping.
 
 Retraction builds tension while the anchors resist. A final pulse at 1.75 seconds gives the object a quarter second to move before the tether snaps. Fixed breakable parts receive the pulse through JC2's impact handler.
 
