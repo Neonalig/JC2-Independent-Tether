@@ -76,7 +76,7 @@ std::atomic<bool> reelWeaponsEnabled{true};
 std::atomic<bool> reelWeaponsInstalled{};
 std::atomic<bool> initialTug{true};
 std::atomic<bool> statueTug{};
-std::atomic<bool> structurePull{true};
+std::atomic<bool> structurePull{};
 bool cancelReelPressed;
 bool leftControlHeld;
 unsigned cancelReelKey = UINT_MAX;
@@ -183,7 +183,7 @@ bool ReadLiveSettings(const wchar_t* config)
     const bool logging = jc2::logging::Enabled(config, L"Tether");
     const bool tug = GetPrivateProfileIntW(L"Tether", L"InitialTug", 1, config) != 0;
     const bool statue = !retraction || GetPrivateProfileIntW(L"Tether", L"StatueTug", 0, config) != 0;
-    const bool structures = GetPrivateProfileIntW(L"Tether", L"StructurePull", 1, config) != 0;
+    const bool structures = GetPrivateProfileIntW(L"Tether", L"StructurePull", 0, config) != 0;
     const float speed = ReadTetherFloat(config, L"RetractionSpeed", 12.0f, 0.25f, 40.0f);
     const float strength = ReadTetherFloat(config, L"RetractionStrength", 1.0f, 0.1f, 4.0f);
     bool changed = retractionEnabled.exchange(retraction) != retraction;

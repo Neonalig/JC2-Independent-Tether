@@ -33,7 +33,7 @@ Change these in the Mods menu. Saved changes apply on resume, or once Rico finis
 | `RetractionStrength` | `1.0` | Pull strength multiplier. Lower values take up tension more gently. Range 0.1 to 4. |
 | `InitialTug` | `1` | Set to `0` to skip the initial pull on vehicles, props and other destructibles. Manual retraction still works. |
 | `StatueTug` | `0` | Baby Panay statues only. Choose Require Retraction (`0`) or Tug on Attach (`1`). Statues tug on attachment when retraction is disabled. |
-| `StructurePull` | `1` | Set to `0` to stop a full retraction pull from destroying fixed structures such as broadcast towers. |
+| `StructurePull` | `0` | Set to `1` to let a full retraction pull destroy fixed structures such as broadcast towers. |
 | `Logging` | `0` | Set to `1` to create `JC2IndependentTether.log` on the next launch. |
 
 Existing profiles keep their bindings. The defaults use **V** and **B** if the keys are free. If either key is taken, use Asset Composition to bind the action in **General**.
@@ -91,7 +91,7 @@ Load a save from the main menu. If diagnostics are enabled, check that the log r
 
 27. Pull a statue down with Retract Tether. Check that it shatters when it lands, clears from the map and awards Chaos and completion. Repeat with Tug on Attach.
 
-28. Tether a broadcast tower to the ground and hold Retract Tether until the tether snaps. Check that the tower is destroyed and counts as sabotage. Switch Pull Down Structures to Disabled in the Mods menu without restarting and check that the next tower resists.
+28. On a fresh profile, check that Pull Down Structures shows Disabled. Tether a broadcast tower to the ground and hold Retract Tether until the tether snaps. Check that the tower resists and the log reads "Pull Down Structures is disabled". Switch Pull Down Structures to Enabled in the Mods menu without restarting and check that the next tower is destroyed and counts as sabotage.
 
 29. Tether a vehicle, then destroy it. Repeat by tethering an NPC and killing them. Check that the tether snap sound plays as the tether releases.
 
