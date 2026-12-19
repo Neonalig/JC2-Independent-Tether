@@ -2174,14 +2174,25 @@ void __fastcall UpdateAim(void* controller, void*)
                 const jc2::StatuePull pulls[]{statuePulls[0], statuePulls[1]};
                 statuePulls[0] = statuePulls[1] = {};
                 ReleaseSRWLockExclusive(&statueLock);
-                bool release = manual || DestroyedEndpoint(wire, first, pulls[0]);
-                if (!manual && IsCompletedPair(ReadWireList(player.device), wire) && wire->endpointsBegin == first)
-                    release |= DestroyedEndpoint(wire, first + jc2::kEndpointSize, pulls[1]);
+                const std::byte* destroyed = !manual && DestroyedEndpoint(wire, first, pulls[0]) ? first : nullptr;
+                if (!manual && IsCompletedPair(ReadWireList(player.device), wire) && wire->endpointsBegin == first &&
+                    DestroyedEndpoint(wire, first + jc2::kEndpointSize, pulls[1]) && !destroyed)
+                    destroyed = first + jc2::kEndpointSize;
+                Point snapAt = Field<Point>(owner, 0x18c);
+                if (destroyed && wire->IsLivePair() && wire->endpointsBegin == first)
+                    ReadEndpointPosition(destroyed, snapAt);
                 const auto current = ReadWireList(player.device);
-                if (release && jc2::FindLivePair(current, Address(kWireVtable)) == node &&
+                if ((manual || destroyed) && jc2::FindLivePair(current, Address(kWireVtable)) == node &&
                     node->wire == wire && wire->endpointsBegin == first &&
                     jc2::PausePair(current, Address(kWireVtable)).wire)
+                {
                     Log(manual ? "Released the completed tether.\r\n" : "Released the tether after anchor destruction.\r\n");
+                    // Stock plays the dual-hook detach when a tether breaks. A destroyed anchor breaks it here instead.
+                    if (destroyed)
+                        Log(jc2::PlayRetractionAudio(TetherSoundSystem(), snapAt, -1.0f, true, &Log)
+                            ? "Played the tether snap at the destroyed anchor.\r\n"
+                            : "Could not play the tether snap at the destroyed anchor.\r\n");
+                }
             }
             ReleaseSRWLockExclusive(&wireLock);
         }
