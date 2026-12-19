@@ -22,6 +22,25 @@ int main()
     if (jc2::StatueImpulse(4000, 2000) != 16000 || jc2::StatueImpulse(4000, 10) != 120 ||
         jc2::StatueImpulse(4000, 0) != 4000 || jc2::StatueImpulse(4000, 50000) != 64000)
         return 21;
+    if (jc2::LethalDamage(0, 1, 0, 100) <= 100 || jc2::LethalDamage(50, 1, 0, 100) <= 150 ||
+        jc2::LethalDamage(0, 0.5f, 0, 100) <= 200 || jc2::LethalDamage(0, 0, 9, 100) <= 100 ||
+        jc2::LethalDamage(0, 0, 0, 100) != 0 || jc2::LethalDamage(0, 1, 0, 0) != 0 ||
+        jc2::LethalDamage(INFINITY, 1, 0, 100) != 0)
+        return 24;
+    {
+        using State = jc2::StatueFall::State;
+        jc2::StatueFall fall;
+        fall.Begin({0, 10, 0}, 1000);
+        if (fall.Update({0, 10, 0}, 1500) != State::Falling)
+            return 25;
+        if (fall.Update({0, 8, 0}, 1600) != State::Falling || fall.Update({0, 7.99f, 0}, 1700) != State::Falling)
+            return 26;
+        if (fall.Update({0, 7.99f, 0}, 1800) != State::Landed)
+            return 27;
+        fall.Begin({0, 10, 0}, 1000);
+        if (fall.Update({0, 10, 0}, 1000 + jc2::StatueFall::kTimeout) != State::TimedOut)
+            return 28;
+    }
     jc2::Retraction reel;
     reel.Begin(10.0f);
     float distance = 10.0f;

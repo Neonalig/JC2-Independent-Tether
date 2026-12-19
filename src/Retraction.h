@@ -21,6 +21,7 @@ struct StatuePull
     const void* link;
     std::uint32_t time;
     float magnitude;
+    bool statue;
 
     bool Matches(const void* pair, const void* anchor, const void* part, const void* reference,
                  std::uint32_t now) const
@@ -35,6 +36,67 @@ inline bool CanBreakStatue(unsigned destroyed, unsigned invulnerable, float maxi
     return !destroyed && !invulnerable && std::isfinite(maximum) && std::isfinite(health) &&
            health > 0 && health <= maximum;
 }
+
+/// <summary>Returns a damage amount that brings <paramref name="health"/> to zero through one entry of a
+/// damage filter table, or 0 when the entry ignores that damage type.</summary>
+/// <remarks>An entry holds a threshold, a multiplier and a bypass code. Code 9 passes the amount unchanged.</remarks>
+inline float LethalDamage(float threshold, float multiplier, unsigned bypass, float health)
+{
+    if (!std::isfinite(health) || health <= 0)
+        return 0;
+    if (bypass == 9)
+        return health + 1.0f;
+    if (!std::isfinite(threshold) || !std::isfinite(multiplier) || multiplier <= 0)
+        return 0;
+    const float amount = health / multiplier + std::max(threshold, 0.0f) + 1.0f;
+    return std::isfinite(amount) ? amount : 0;
+}
+
+/// <summary>Follows a toppled statue until it comes to rest after a fall.</summary>
+struct StatueFall
+{
+    enum class State { Falling, Landed, TimedOut };
+
+    static constexpr float kMinimumDrop = 0.75f;
+    static constexpr float kRestSpeed = 0.6f;
+    static constexpr std::uint32_t kRestTime = 150;
+    static constexpr std::uint32_t kTimeout = 6000;
+
+    Point start{};
+    Point last{};
+    std::uint32_t began{};
+    std::uint32_t sampled{};
+    std::uint32_t resting{};
+    bool moved{};
+
+    void Begin(Point origin, std::uint32_t now)
+    {
+        *this = {};
+        start = last = origin;
+        began = sampled = now;
+    }
+
+    /// <remarks>Times are milliseconds from GetTickCount. A statue lands once it has dropped or slid
+    /// <see cref="kMinimumDrop"/> metres and then moves slower than <see cref="kRestSpeed"/> metres per
+    /// second for <see cref="kRestTime"/> milliseconds.</remarks>
+    State Update(Point position, std::uint32_t now)
+    {
+        const std::uint32_t step = now - sampled;
+        if (step > 0)
+        {
+            const float dx = position.x - last.x, dy = position.y - last.y, dz = position.z - last.z;
+            const float speed = std::sqrt(dx * dx + dy * dy + dz * dz) * 1000.0f / static_cast<float>(step);
+            const float sx = position.x - start.x, sy = position.y - start.y, sz = position.z - start.z;
+            moved = moved || sx * sx + sy * sy + sz * sz >= kMinimumDrop * kMinimumDrop;
+            resting = moved && std::isfinite(speed) && speed < kRestSpeed ? resting + step : 0;
+            last = position;
+            sampled = now;
+        }
+        if (moved && resting >= kRestTime)
+            return State::Landed;
+        return now - began >= kTimeout ? State::TimedOut : State::Falling;
+    }
+};
 
 inline float StatueImpulse(float magnitude, float mass)
 {

@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cwchar>
+#include <filesystem>
 #include <cstring>
 #include <iterator>
 #include <limits>
@@ -72,13 +73,15 @@ bool retractionEnabled = true;
 bool cancelReelEnabled = true;
 bool reelWeaponsEnabled = true;
 std::atomic<bool> reelWeaponsInstalled{};
-bool initialTug = true;
-bool statueTug{};
+std::atomic<bool> initialTug{true};
+std::atomic<bool> statueTug{};
+std::atomic<bool> structurePull{true};
 bool cancelReelPressed;
 bool leftControlHeld;
 unsigned cancelReelKey = UINT_MAX;
-float retractSpeed = 12.0f;
-float retractStrength = 1.0f;
+std::atomic<float> retractSpeed{12.0f};
+std::atomic<float> retractStrength{1.0f};
+std::filesystem::path settingsPath;
 volatile LONG initialized;
 volatile LONG observed;
 volatile LONG gameplayInstall;
@@ -170,6 +173,23 @@ float ReadTetherFloat(const wchar_t* path, const wchar_t* key, float fallback, f
     return !*end && std::isfinite(number) ? std::clamp(number, low, high) : fallback;
 }
 
+/// <summary>Reads the settings that apply without a restart.</summary>
+/// <returns>True when any value changed.</returns>
+bool ReadLiveSettings(const wchar_t* config)
+{
+    const bool tug = GetPrivateProfileIntW(L"Tether", L"InitialTug", 1, config) != 0;
+    const bool statue = !retractionEnabled || GetPrivateProfileIntW(L"Tether", L"StatueTug", 0, config) != 0;
+    const bool structures = GetPrivateProfileIntW(L"Tether", L"StructurePull", 1, config) != 0;
+    const float speed = ReadTetherFloat(config, L"RetractionSpeed", 12.0f, 0.25f, 40.0f);
+    const float strength = ReadTetherFloat(config, L"RetractionStrength", 1.0f, 0.1f, 4.0f);
+    bool changed = initialTug.exchange(tug) != tug;
+    changed |= statueTug.exchange(statue) != statue;
+    changed |= structurePull.exchange(structures) != structures;
+    changed |= retractSpeed.exchange(speed) != speed;
+    changed |= retractStrength.exchange(strength) != strength;
+    return changed;
+}
+
 void LoadSettings()
 {
     wchar_t path[MAX_PATH];
@@ -182,13 +202,11 @@ void LoadSettings()
     ++filename;
     const size_t capacity = ARRAYSIZE(path) - (filename - path);
     const auto config = jc2::SettingsFile(std::filesystem::path(path).parent_path(), "jc2.independent-tether", L"JC2IndependentTether.ini");
+    settingsPath = config;
     retractionEnabled = GetPrivateProfileIntW(L"Tether", L"Retraction", 1, config.c_str()) != 0;
     cancelReelEnabled = GetPrivateProfileIntW(L"Tether", L"CancelReel", 1, config.c_str()) != 0;
     reelWeaponsEnabled = GetPrivateProfileIntW(L"Tether", L"ReelWeapons", 1, config.c_str()) != 0;
-    initialTug = GetPrivateProfileIntW(L"Tether", L"InitialTug", 1, config.c_str()) != 0;
-    statueTug = !retractionEnabled || GetPrivateProfileIntW(L"Tether", L"StatueTug", 0, config.c_str()) != 0;
-    retractSpeed = ReadTetherFloat(config.c_str(), L"RetractionSpeed", 12.0f, 0.25f, 40.0f);
-    retractStrength = ReadTetherFloat(config.c_str(), L"RetractionStrength", 1.0f, 0.1f, 4.0f);
+    ReadLiveSettings(config.c_str());
     loggingEnabled = jc2::logging::Enabled(config.c_str(), L"Tether");
     if (loggingEnabled && wcscpy_s(filename, capacity, L"JC2IndependentTether.log") == 0)
     {
@@ -650,9 +668,34 @@ bool IsDamageable(const void* component)
 SRWLOCK statueLock = SRWLOCK_INIT;
 jc2::StatuePull statuePulls[2]{};
 
+constexpr DWORD kDamageableToken = 0x6945c0;
+constexpr DWORD kDamageControlToken = 0x6ca7a0;
+constexpr DWORD kRigidObjectToken = 0x525bb0;
+
+/// <summary>A strong reference taken from one of JC2's weak object links.</summary>
+struct SharedRef
+{
+    const BYTE* owner;
+    void* control;
+};
+
+void LockLink(const void* link, SharedRef& shared)
+{
+    using Lock = SharedRef*(__thiscall*)(const void*, SharedRef*);
+    reinterpret_cast<Lock>(Address(0x6d4a10))(link, &shared);
+}
+
+void ReleaseLink(SharedRef& shared)
+{
+    using Release = void(__thiscall*)(SharedRef*);
+    reinterpret_cast<Release>(Address(0x555bb0))(&shared);
+    shared = {};
+}
+
 bool IsRigidProp(const BYTE* component)
 {
-    return Field<const void*>(component) == Address(0xe3234c) && Field<const void*>(component - 4) == Address(0xebcf04);
+    return (Field<const void*>(component) == Address(0xe3234c) && Field<const void*>(component - 4) == Address(0xebcf04)) ||
+           IsGameClass(component, kRigidObjectToken);
 }
 
 bool DestroyedOwner(const BYTE* owner)
@@ -660,47 +703,226 @@ bool DestroyedOwner(const BYTE* owner)
     return jc2::DestroyedAnchor(Field<BYTE>(owner, 0x40), Field<float>(owner, 0xe4), Field<float>(owner, 0xe8));
 }
 
-void BreakStatue(const BYTE* object, const BYTE* owner, bool linked, float magnitude)
+/// <summary>Checks that a rigid part's damage owner is a CDamageable or a CDamageControl.</summary>
+bool IsDamageReceiver(const BYTE* owner)
 {
-    const auto* table = Field<const void*>(owner);
-    const auto* damage = NativeMethod(owner, 0x54);
-    const auto* impact = NativeMethod(object, 0x28);
+    return IsGameClass(owner + 4, kDamageableToken) || IsGameClass(owner + 4, kDamageControlToken);
+}
+
+/// <summary>Finds a damage type and amount that destroy <paramref name="owner"/> through its damage filter.</summary>
+/// <remarks>Tries rigid impact (5), physics push (2), then explosion (3). Returns 0 when all three are filtered.</remarks>
+float LethalDamage(const BYTE* owner, int& type)
+{
+    using Scale = float(__thiscall*)(const void*, int, float);
     const float health = Field<float>(owner, 0xe8);
-    if (impact != Address(0x65ade0) ||
-        !((table == Address(0xebce94) && damage == Address(0x6dc9b0)) ||
-          (table == Address(0xebe944) && damage == Address(0x681480))) ||
+    for (const int candidate : {5, 2, 3})
+    {
+        const auto* entry = owner + 0x78 + candidate * 0xc;
+        const float amount = jc2::LethalDamage(Field<float>(entry), Field<float>(entry, 4), Field<WORD>(entry, 8), health);
+        if (loggingEnabled)
+        {
+            char message[180];
+            std::snprintf(message, sizeof(message), "Damage type %d filter: threshold %.1f, multiplier %.2f, bypass %u, mode %u.\r\n",
+                          candidate, Field<float>(entry), Field<float>(entry, 4), Field<WORD>(entry, 8), Field<WORD>(entry, 10));
+            Log(message);
+        }
+        if (amount > 0 && reinterpret_cast<Scale>(Address(0x843800))(owner, candidate, amount) >= health)
+        {
+            type = candidate;
+            return amount;
+        }
+    }
+    return 0;
+}
+
+void LogGeometryStage(const char* when, const BYTE* geometry)
+{
+    if (!loggingEnabled)
+        return;
+    const auto* begin = Field<const BYTE*>(geometry, 0xcc);
+    const auto* end = Field<const BYTE*>(geometry, 0xd0);
+    char message[160];
+    std::snprintf(message, sizeof(message), "Geometry %p %s at stage %u of %d.\r\n", geometry, when,
+                  Field<WORD>(geometry, 0x140), begin && end >= begin ? static_cast<int>((end - begin) / 8) : -1);
+    Log(message);
+}
+
+bool DestroyReceiver(const BYTE* object, const BYTE* owner, const char* what);
+
+/// <summary>Destroys the remaining stages of the CGeometryObject that owns a destroyed CDamageControl.</summary>
+/// <remarks>The last stage is the rubble model. Stops when a stage does not advance.</remarks>
+void FinishGeometry(const BYTE* control)
+{
+    SharedRef geometry{};
+    LockLink(control + 0x11c, geometry);
+    __try
+    {
+        const auto* geo = geometry.owner;
+        if (!geo || !geometry.control || Field<const void*>(geo) != Address(0xec178c))
+        {
+            if (geo)
+                Log("The destroyed damage control has no supported geometry owner.\r\n");
+            return;
+        }
+        LogGeometryStage("after the first hit", geo);
+        for (int step = 0; step < 8; ++step)
+        {
+            const auto* begin = Field<const BYTE*>(geo, 0xcc);
+            const auto* end = Field<const BYTE*>(geo, 0xd0);
+            const unsigned stage = Field<WORD>(geo, 0x140);
+            if (!begin || end < begin || stage + 1 >= static_cast<unsigned>((end - begin) / 8))
+                break;
+            SharedRef next{};
+            LockLink(begin + stage * 8, next);
+            const bool live = next.owner && next.control && next.owner != control &&
+                              Field<const void*>(next.owner) == Address(0xec1854) && !Field<BYTE>(next.owner, 0x40);
+            if (live)
+                DestroyReceiver(nullptr, next.owner, "geometry stage");
+            ReleaseLink(next);
+            if (!live || Field<WORD>(geo, 0x140) == stage)
+                break;
+        }
+        LogGeometryStage("finished", geo);
+    }
+    __finally
+    {
+        ReleaseLink(geometry);
+    }
+}
+
+/// <summary>Applies lethal damage to a damage receiver the way a stock impact would.</summary>
+/// <param name="object">The rigid object that took the hit, or null for a geometry stage.</param>
+bool DestroyReceiver(const BYTE* object, const BYTE* owner, const char* what)
+{
+    const auto* damage = NativeMethod(owner, 0x54);
+    const float health = Field<float>(owner, 0xe8);
+    char message[220];
+    if ((damage != Address(0x68d3e0) && damage != Address(0x6dc9b0) && damage != Address(0x681480)) ||
         !jc2::CanBreakStatue(Field<BYTE>(owner, 0x40), Field<BYTE>(owner, 0x41), Field<float>(owner, 0xe4), health))
     {
-        Log("Skipped a protected or unsupported statue owner.\r\n");
-        return;
+        if (loggingEnabled)
+        {
+            std::snprintf(message, sizeof(message),
+                          "Skipped a protected or unsupported %s owner (vtable %08lX, destroyed %d, invulnerable %d, health %.1f/%.1f).\r\n",
+                          what, Field<DWORD>(owner) - reinterpret_cast<DWORD>(image) + kPreferredBase,
+                          Field<BYTE>(owner, 0x40), Field<BYTE>(owner, 0x41), health, Field<float>(owner, 0xe4));
+            Log(message);
+        }
+        return false;
     }
-
-    // The rigid object's impact handler uses damage type 5. When the prop
-    // filters that out, use the collision path from 0x6e74c5 instead.
-    using Scale = float(__thiscall*)(const void*, int, float);
-    using Impact = bool(__thiscall*)(const void*, int, float, int, int, int);
+    int type{};
+    const float amount = LethalDamage(owner, type);
+    if (!(amount > 0))
+    {
+        if (loggingEnabled)
+        {
+            std::snprintf(message, sizeof(message), "The %s ignores impact, physics and explosion damage.\r\n", what);
+            Log(message);
+        }
+        return false;
+    }
     using Damage = float(__thiscall*)(const void*, float, int, int, int);
-    const float amount = std::max(magnitude, health);
-    const bool collision = reinterpret_cast<Scale>(Address(0x843800))(owner, 5, amount) <= 0;
-    if (linked && !collision)
-        reinterpret_cast<Impact>(impact)(object, 0, amount, 0, -1, 0);
-    else if (reinterpret_cast<Damage>(damage)(owner, amount, collision ? 2 : 5, -1, 1) > 0)
+    const float dealt = reinterpret_cast<Damage>(damage)(owner, amount, type, -1, 1);
+    if (dealt > 0 && object)
     {
         using Update = void(__thiscall*)(const void*);
         reinterpret_cast<Update>(Address(0x878d40))(object + 4);
     }
     if (loggingEnabled)
     {
-        char message[160];
-        std::snprintf(message, sizeof(message), "Statue %s %.1f changed health from %.1f to %.1f (destroyed %d).\r\n",
-                      collision ? "collision" : "impact", amount, health, Field<float>(owner, 0xe8), Field<BYTE>(owner, 0x40));
+        std::snprintf(message, sizeof(message),
+                      "Destroying the %s: type %d damage %.1f dealt %.1f, health %.1f to %.1f (destroyed %d, flags %08lX).\r\n",
+                      what, type, amount, dealt, health, Field<float>(owner, 0xe8), Field<BYTE>(owner, 0x40),
+                      Field<DWORD>(owner) == reinterpret_cast<DWORD>(Address(0xec1854)) ? Field<DWORD>(owner, 0xf0) : 0ul);
         Log(message);
+    }
+    if (object && Field<const void*>(owner) == Address(0xec1854) && DestroyedOwner(owner))
+        FinishGeometry(owner);
+    return DestroyedOwner(owner);
+}
+
+/// <summary>A toppled statue that shatters once it lands.</summary>
+struct FallingStatue
+{
+    const BYTE* component;
+    const BYTE* owner;
+    SharedRef shared;
+    jc2::StatueFall fall;
+};
+
+FallingStatue fallingStatues[2]{};
+
+void StartFall(const BYTE* component, const void* link, bool linked)
+{
+    for (const auto& slot : fallingStatues)
+        if (slot.component == component)
+            return;
+    auto& slot = fallingStatues[fallingStatues[0].component != nullptr];
+    if (slot.component)
+        ReleaseLink(slot.shared);
+    slot = {};
+    LockLink(link, slot.shared);
+    if (!slot.shared.owner)
+    {
+        ReleaseLink(slot.shared);
+        Log("The statue lost its damage owner before it fell.\r\n");
+        return;
+    }
+    slot.component = component;
+    slot.owner = linked ? slot.shared.owner : slot.shared.owner - 4;
+    slot.fall.Begin(Field<Point>(component, 0x70), GetTickCount());
+    Log("The statue broke loose. Waiting for it to land.\r\n");
+}
+
+/// <summary>Destroys each tracked statue once it lands or its fall times out.</summary>
+/// <remarks>Player controller thread only.</remarks>
+void UpdateFallingStatues()
+{
+    for (auto& slot : fallingStatues)
+    {
+        if (!slot.component)
+            continue;
+        bool done = true;
+        __try
+        {
+            if (!IsRigidProp(slot.component) || DestroyedOwner(slot.owner))
+                Log("The falling statue was destroyed or unloaded before it landed.\r\n");
+            else
+            {
+                const auto position = Field<Point>(slot.component, 0x70);
+                const auto state = slot.fall.Update(position, GetTickCount());
+                done = state != jc2::StatueFall::State::Falling;
+                if (done)
+                {
+                    if (loggingEnabled)
+                    {
+                        char message[200];
+                        std::snprintf(message, sizeof(message),
+                                      "The statue %s after %lu ms at (%.2f, %.2f, %.2f), %.2f m below its pedestal.\r\n",
+                                      state == jc2::StatueFall::State::Landed ? "landed" : "stopped falling",
+                                      GetTickCount() - slot.fall.began, position.x, position.y, position.z,
+                                      slot.fall.start.y - position.y);
+                        Log(message);
+                    }
+                    DestroyReceiver(slot.component - 4, slot.owner, "statue");
+                }
+            }
+        }
+        __except (jc2::AccessFault(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+        {
+            Log("Lost the falling statue to an access fault.\r\n");
+        }
+        if (done)
+        {
+            ReleaseLink(slot.shared);
+            slot = {};
+        }
     }
 }
 
 const BYTE* PropLink(const BYTE* component)
 {
-    // The explicit link points to a CDamageable root. The immediate parent
+    // The explicit link points to a damage receiver. The immediate parent
     // used by JC2's health check at 0x51e704 points to a component instead.
     const auto* link = component - 4 + 0xd4;
     return Field<const void*>(link, 4) ? link : component + 0x14;
@@ -712,32 +934,33 @@ bool CheckRigidProp(const jc2::Wire* wire, const std::byte* endpoint, const BYTE
     const bool linked = link != component + 0x14;
     if (!Field<const void*>(link, 4))
         return false;
-    // Pin the weak CDamageable link across the destruction callbacks.
-    struct Shared
-    {
-        const BYTE* owner;
-        void* control;
-    } shared{};
-    using Lock = Shared*(__thiscall*)(const void*, Shared*);
-    using Release = void(__thiscall*)(Shared*);
-    reinterpret_cast<Lock>(Address(0x6d4a10))(link, &shared);
+    // Pin the weak damage link across the destruction callbacks.
+    SharedRef shared{};
+    LockLink(link, shared);
     bool destroyed = linked && !shared.control;
     __try
     {
         const bool requested = pull.Matches(wire, endpoint, component, shared.control, GetTickCount());
-        if (shared.owner && IsGameClass(shared.owner + (linked ? 4 : 0), 0x6945c0))
+        const auto* owner = shared.owner ? (linked ? shared.owner : shared.owner - 4) : nullptr;
+        if (owner && IsDamageReceiver(owner))
         {
-            const auto* owner = linked ? shared.owner : shared.owner - 4;
-            if (requested)
-                BreakStatue(component - 4, owner, linked, pull.magnitude);
+            if (requested && pull.statue)
+                StartFall(component, link, linked);
+            else if (requested)
+                DestroyReceiver(component - 4, owner, "structure");
             destroyed = DestroyedOwner(owner);
         }
-        else if (requested)
-            Log("The statue parent is not a damageable object.\r\n");
+        else if (requested && loggingEnabled)
+        {
+            char message[120];
+            std::snprintf(message, sizeof(message), "The anchor's damage owner is not damageable (vtable %08lX).\r\n",
+                          owner ? Field<DWORD>(owner) - reinterpret_cast<DWORD>(image) + kPreferredBase : 0ul);
+            Log(message);
+        }
     }
     __finally
     {
-        reinterpret_cast<Release>(Address(0x555bb0))(&shared);
+        ReleaseLink(shared);
     }
     return destroyed;
 }
@@ -769,6 +992,14 @@ bool IsStatue(const void* component, Point hit)
     return jc2::AtStatue(origin.x, origin.z) && jc2::AtStatue(hit.x, hit.z);
 }
 
+void QueuePull(const jc2::StatuePull& request)
+{
+    const auto* wire = static_cast<const jc2::Wire*>(request.wire);
+    AcquireSRWLockExclusive(&statueLock);
+    statuePulls[request.endpoint != wire->endpointsBegin] = request;
+    ReleaseSRWLockExclusive(&statueLock);
+}
+
 void PullAnchor(const jc2::Wire* wire, const std::byte* endpoint, Point from, Point toward, float magnitude, bool finalPulse,
                 bool hasConstraint)
 {
@@ -781,12 +1012,7 @@ void PullAnchor(const jc2::Wire* wire, const std::byte* endpoint, Point from, Po
     {
         const auto* link = Field<const void*>(PropLink(component), 4);
         if (link)
-        {
-            const jc2::StatuePull request{wire, endpoint, component, link, GetTickCount(), magnitude};
-            AcquireSRWLockExclusive(&statueLock);
-            statuePulls[endpoint != wire->endpointsBegin] = request;
-            ReleaseSRWLockExclusive(&statueLock);
-        }
+            QueuePull({wire, endpoint, component, link, GetTickCount(), magnitude, true});
         else
             Log("The statue has no linked damageable object.\r\n");
     }
@@ -817,6 +1043,19 @@ void PullAnchor(const jc2::Wire* wire, const std::byte* endpoint, Point from, Po
     }
     using Dynamic = bool(__thiscall*)(void*);
     const bool movable = reinterpret_cast<Dynamic>(Address(0x98f6e0))(body);
+    if (finalPulse && !statue && !movable && IsRigidProp(component))
+    {
+        const auto* link = Field<const void*>(PropLink(component), 4);
+        if (!structurePull)
+            Log("Pull Down Structures is disabled. The fixed anchor keeps its health.\r\n");
+        else if (link)
+        {
+            Log("Requesting destruction of the fixed structure at the anchor.\r\n");
+            QueuePull({wire, endpoint, component, link, GetTickCount(), magnitude, false});
+        }
+        else
+            Log("The fixed anchor has no linked damage owner.\r\n");
+    }
     float mass = 0;
     if (statue && movable && NativeMethod(body, 8) == Address(0x9ac380))
     {
@@ -2140,6 +2379,7 @@ void __fastcall UpdateAim(void* controller, void*)
             static_cast<DWORD>(InterlockedCompareExchange(&gameThread, 0, 0));
         if (onGameThread)
         {
+            UpdateFallingStatues();
             if (cancelReelEnabled)
                 SampleReelCancel(input);
         }
