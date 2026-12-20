@@ -54,7 +54,7 @@ Older Tether releases installed `dropzone/gui/frontend.blz` and `dropzone/Settin
 
 # Playtest
 
-Load a save from the main menu. If diagnostics are enabled, check that the log reports the gameplay callbacks attached.
+Load a save from the main menu. If diagnostics are enabled, check that the log reports the gameplay callbacks attached. A `Chained to it` or `chained to another mod's hook` line names a hook another mod placed first. Both mods keep running.
 
 1. Tap Grapple at a wall and check that Rico reels in on release.
 2. Hold Grapple on a movable prop, aim at a second target, and release. Check that the prop tethers to the second target.

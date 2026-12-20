@@ -2,17 +2,25 @@
 
 namespace
 {
+void WriteCall(DWORD site, const void* target)
+{
+    BYTE* at = Address(site);
+    at[0] = 0xe8;
+    const auto displacement = static_cast<std::int32_t>(reinterpret_cast<const BYTE*>(target) - (at + 5));
+    std::memcpy(at + 1, &displacement, sizeof(displacement));
+}
+
 void ResetSelector()
 {
     *reinterpret_cast<void**>(Address(kReelUpdateSlot)) = Address(kReelUpdate);
-    constexpr BYTE calls[][5]{
-        {0xe8, 0xc4, 0x86, 0x02, 0}, {0xe8, 0xba, 0x20, 0x12, 0},
-        {0xe8, 0x29, 0x21, 0x23, 0}, {0xe8, 0xbf, 0xe4, 0xf6, 0xff},
-    };
-    constexpr DWORD addresses[]{0x5dd4b7, 0x5dd561, 0x5dd802, 0x5dd81c};
-    for (size_t i = 0; i < std::size(addresses); ++i)
-        std::memcpy(Address(addresses[i]), calls[i], sizeof(calls[i]));
+    for (int site = 0; site < ReelSiteCount; ++site)
+        WriteCall(kReelSites[site], Address(kReelStock[site]));
     reelWeaponsInstalled = false;
+}
+
+bool Calls(DWORD site, const void* target)
+{
+    return CallTarget(site, 0) == target;
 }
 }
 
@@ -24,19 +32,20 @@ int main()
     auto** slot = reinterpret_cast<void**>(Address(kReelUpdateSlot));
 
     ResetSelector();
-    *Address(0x5dd81c) = 0x90;
-    if (InstallReelWeapons() || reelWeaponsInstalled || *Address(0x5dd4b8) != 0xc4 ||
-        *slot != Address(kReelUpdate))
+    if (!InstallReelWeapons() || !reelWeaponsInstalled || *slot != reinterpret_cast<void*>(&UpdateReel) ||
+        nextReelUpdate != Address(kReelUpdate) || reelNext[EquipSite] != Address(kReelStock[EquipSite]) ||
+        !Calls(kReelSites[EquipSite], reinterpret_cast<const void*>(&EquipReelWeapon)))
         return 2;
 
+    // Another mod's hooks at the slot and a call site stay reachable.
     ResetSelector();
-    *slot = image;
-    if (InstallReelWeapons() || reelWeaponsInstalled || *Address(0x5dd4b8) != 0xc4 || *slot != image)
+    BYTE* otherUpdate = image + 0x100;
+    BYTE* otherEquip = image + 0x200;
+    *slot = otherUpdate;
+    WriteCall(kReelSites[EquipSite], otherEquip);
+    if (!InstallReelWeapons() || *slot != reinterpret_cast<void*>(&UpdateReel) || nextReelUpdate != otherUpdate ||
+        reelNext[EquipSite] != otherEquip || reelNext[FirePermission] != Address(kReelStock[FirePermission]))
         return 3;
-
-    ResetSelector();
-    if (!InstallReelWeapons() || !reelWeaponsInstalled || *slot != reinterpret_cast<void*>(&UpdateReel))
-        return 4;
 
     VirtualFree(image, 0, MEM_RELEASE);
     return 0;

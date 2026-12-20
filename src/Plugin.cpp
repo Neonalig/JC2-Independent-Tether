@@ -28,7 +28,6 @@
 namespace
 {
 constexpr std::uint32_t kPreferredBase = 0x400000;
-constexpr DWORD kTimestamp = 0x4c1b5791;
 constexpr DWORD kImageSize = 0x10d2000;
 constexpr std::uint32_t kPlayerManager = 0x118fb24;
 constexpr std::uint32_t kInputDevices = 0x1196074;
@@ -248,18 +247,6 @@ struct Callback
     void** next;
 };
 
-bool IsConfiguratorCallback(const void* target)
-{
-    MEMORY_BASIC_INFORMATION code{};
-    const auto configurator = GetModuleHandleW(L"JC2AdvancedConfiguratorCore.dll");
-    if (!target || !configurator || !VirtualQuery(target, &code, sizeof(code)) ||
-        code.AllocationBase != configurator || code.State != MEM_COMMIT)
-        return false;
-
-    return code.Protect == PAGE_EXECUTE || code.Protect == PAGE_EXECUTE_READ ||
-           code.Protect == PAGE_EXECUTE_READWRITE || code.Protect == PAGE_EXECUTE_WRITECOPY;
-}
-
 void LogCallback(const Callback& entry, const char* message, const void* target, DWORD detail)
 {
     char line[160];
@@ -278,22 +265,7 @@ bool InstallCallbacks(const Callback (&callbacks)[Capacity], std::size_t count =
     {
         const auto& entry = callbacks[opened];
         auto* slot = Address(entry.slot);
-        MEMORY_BASIC_INFORMATION region{};
-        if (!VirtualQuery(slot, &region, sizeof(region)) || region.AllocationBase != image ||
-            region.Type != MEM_IMAGE || region.State != MEM_COMMIT ||
-            (region.Protect != PAGE_READONLY && region.Protect != PAGE_READWRITE &&
-             region.Protect != PAGE_WRITECOPY))
-        {
-            LogCallback(entry, "expected a non-executable image page", nullptr, region.Protect);
-            break;
-        }
-
         auto* target = Field<void*>(slot);
-        if (target != Address(entry.original) && !IsConfiguratorCallback(target))
-        {
-            LogCallback(entry, "unrecognized callback", target, 0);
-            break;
-        }
         if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &protections[opened]))
         {
             LogCallback(entry, "could not open slot for writing", target, GetLastError());
@@ -341,7 +313,7 @@ bool InstallCallbacks(const Callback (&callbacks)[Capacity], std::size_t count =
         {
             const auto& entry = callbacks[index];
             if (*entry.next != Address(entry.original))
-                LogCallback(entry, "chained Advanced Configurator", *entry.next, 0);
+                LogCallback(entry, "chained to another mod's hook", *entry.next, 0);
         }
     }
     return ready;
@@ -1786,17 +1758,25 @@ bool LocalReel(const BYTE* owner)
         LocalPlayer().character == owner && IsReeling(MovementState(owner));
 }
 
-template<DWORD Stock>
+/// Reel selector call sites, in the order InstallReelWeapons patches them.
+enum ReelSite { FirePermission, SwitchPermission, SelectPermission, EquipSite, ReelSiteCount };
+constexpr DWORD kReelSites[ReelSiteCount]{0x5dd4b7, 0x5dd561, 0x5dd802, 0x5dd81c};
+constexpr DWORD kReelStock[ReelSiteCount]{0x605b80, 0x6ff620, 0x80f930, 0x54bce0};
+/// Callee each reel hook forwards to: the stock function, or another mod's hook found at the site.
+void* reelNext[ReelSiteCount]{};
+void* nextReelUpdate{};
+
+template<ReelSite Site>
 bool __fastcall ReelPermission(BYTE* owner, void*)
 {
     using Check = bool(__thiscall*)(BYTE*);
-    return LocalReel(owner) || reinterpret_cast<Check>(Address(Stock))(owner);
+    return LocalReel(owner) || reinterpret_cast<Check>(reelNext[Site])(owner);
 }
 
 bool __fastcall EquipReelWeapon(BYTE* owner, void*, unsigned slot, bool force)
 {
     using Equip = bool(__thiscall*)(BYTE*, unsigned, bool);
-    const auto equip = reinterpret_cast<Equip>(Address(0x54bce0));
+    const auto equip = reinterpret_cast<Equip>(reelNext[EquipSite]);
     const bool reelSlot = slot >= 1 && slot <= 4 && LocalReel(owner);
     const bool equipped = equip(owner, slot, force || reelSlot);
     if (reelSlot && equipped)
@@ -1825,27 +1805,55 @@ bool __fastcall UpdateReel(BYTE* reel, void*, BYTE* const* actor, BYTE* input, f
             break;
         }
     }
-    return reinterpret_cast<ReelUpdate>(Address(kReelUpdate))(reel, actor, input, dt);
+    return reinterpret_cast<ReelUpdate>(nextReelUpdate)(reel, actor, input, dt);
+}
+
+/// Returns the callee of the CALL or JMP at a site, or the stock callee when the site holds another instruction.
+void* CallTarget(DWORD site, DWORD stock)
+{
+    const BYTE* bytes = Address(site);
+    if (bytes[0] != 0xe8 && bytes[0] != 0xe9)
+        return Address(stock);
+    std::int32_t displacement{};
+    std::memcpy(&displacement, bytes + 1, sizeof(displacement));
+    return const_cast<BYTE*>(bytes) + 5 + displacement;
+}
+
+void LogChain(const char* name, DWORD site, const void* target)
+{
+    char line[160];
+    std::snprintf(line, sizeof(line), "%s at %08lX already leads to %p. Chained to it.\r\n", name,
+                  static_cast<unsigned long>(site), target);
+    Log(line);
 }
 
 bool InstallReelWeapons()
 {
     auto** slot = reinterpret_cast<void**>(Address(kReelUpdateSlot));
-    auto* stock = Address(kReelUpdate);
     auto* hook = reinterpret_cast<void*>(&UpdateReel);
-    if (!jc2::ReplaceCallback(slot, stock, hook))
+    auto* current = *slot;
+    if (current != Address(kReelUpdate))
+        LogChain("Reel update callback", kReelUpdateSlot, current);
+    nextReelUpdate = current;
+    for (int site = 0; site < ReelSiteCount; ++site)
+    {
+        reelNext[site] = CallTarget(kReelSites[site], kReelStock[site]);
+        if (reelNext[site] != Address(kReelStock[site]))
+            LogChain("Reel selector call", kReelSites[site], reelNext[site]);
+    }
+    if (!jc2::ReplaceCallback(slot, current, hook))
         return false;
     // These calls belong to the stock selector, so movement permissions elsewhere stay intact.
     jc2::Patch calls[]{
-        {0x5dd4b7, reinterpret_cast<const void*>(&ReelPermission<0x605b80>), 0xe8, {0xe8, 0xc4, 0x86, 0x02, 0}, 5},
-        {0x5dd561, reinterpret_cast<const void*>(&ReelPermission<0x6ff620>), 0xe8, {0xe8, 0xba, 0x20, 0x12, 0}, 5},
-        {0x5dd802, reinterpret_cast<const void*>(&ReelPermission<0x80f930>), 0xe8, {0xe8, 0x29, 0x21, 0x23, 0}, 5},
-        {0x5dd81c, reinterpret_cast<const void*>(&EquipReelWeapon), 0xe8, {0xe8, 0xbf, 0xe4, 0xf6, 0xff}, 5},
+        {kReelSites[FirePermission], reinterpret_cast<const void*>(&ReelPermission<FirePermission>), 0xe8, {}, 5},
+        {kReelSites[SwitchPermission], reinterpret_cast<const void*>(&ReelPermission<SwitchPermission>), 0xe8, {}, 5},
+        {kReelSites[SelectPermission], reinterpret_cast<const void*>(&ReelPermission<SelectPermission>), 0xe8, {}, 5},
+        {kReelSites[EquipSite], reinterpret_cast<const void*>(&EquipReelWeapon), 0xe8, {}, 5},
     };
     jc2::HookTiming timing;
     if (!jc2::WriteGameplayPatches(image, calls, true, timing))
     {
-        jc2::ReplaceCallback(slot, hook, stock);
+        jc2::ReplaceCallback(slot, hook, current);
         return false;
     }
     reelWeaponsInstalled = true;
@@ -2469,22 +2477,6 @@ void __fastcall UpdateAim(void* controller, void*)
 }
 
 
-bool SupportedImage()
-{
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < static_cast<LONG>(sizeof(*dos)) ||
-        dos->e_lfanew > 0x1000 - static_cast<LONG>(sizeof(IMAGE_NT_HEADERS32)))
-        return false;
-
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(image + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->FileHeader.Machine != IMAGE_FILE_MACHINE_I386 ||
-        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC ||
-        nt->FileHeader.TimeDateStamp != kTimestamp || nt->OptionalHeader.SizeOfImage != kImageSize)
-        return false;
-
-    return true;
-}
-
 bool WaitForPlayer()
 {
     static const void* previousDevice{};
@@ -2505,7 +2497,8 @@ bool WaitForPlayer()
     Log(InstallCallbacks(aim)
         ? "Live player found. Waiting for the native player controller update.\r\n"
         : "Independent Tether: player controller callback slot is unavailable.\r\n");
-    Log(InstallReelWeapons() ? "Reel weapon switching attached.\r\n" : "Unsupported reel weapon selector.\r\n");
+    Log(InstallReelWeapons() ? "Reel weapon switching attached.\r\n"
+                             : "Could not write the reel weapon selector hooks.\r\n");
     return false;
 }
 }
@@ -2551,12 +2544,6 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
 
     LoadSettings();
     image = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
-    if (!image || !SupportedImage())
-    {
-        Log("Independent Tether: unsupported executable or overlapping patch.\r\n");
-        return;
-    }
-
     Log("Independent Tether " JC2_TETHER_VERSION ": waiting for a live player controller.\r\n");
     const auto schedule = jc2::WorkerScheduler();
     if (!schedule)
