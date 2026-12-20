@@ -1,0 +1,11 @@
+{
+  "package": "JC2IndependentTether",
+  "requires": {
+    "JC2 Asset Composition": ">=0.7.6"
+  },
+  "category": "Grappling Hook",
+  "description": "Connect, retract and release tethers. Switch weapons during grapple reels. Requires a Win32 ASI loader. Requires JC2 Asset Composition 0.7.6 or later.",
+  "build": {
+    "kind": "cmake"
+  }
+}
