@@ -32,10 +32,10 @@ RELATIVE_BRANCHES = {20, 28, 30}  # JMP, FORLOOP, TFORPREP in Lua 5.0
 BX_MASK = 0x3FFFF
 JUMP_BIAS = BX_MASK // 2
 RK_CONSTANT = 250
-BACKUP_NAME = "JC2IndependentTether.frontend.bak"
-PROBE_BACKUP_NAME = "JC2IndependentTether.controls-probe.bak"
-LIVE_BACKUP_NAME = "JC2IndependentTether.pc4-frontend.bak"
-LIVE_PROBE_BACKUP_NAME = "JC2IndependentTether.pc4-probe.bak"
+BACKUP_NAME = "IndependentTether.frontend.bak"
+PROBE_BACKUP_NAME = "IndependentTether.controls-probe.bak"
+LIVE_BACKUP_NAME = "IndependentTether.pc4-frontend.bak"
+LIVE_PROBE_BACKUP_NAME = "IndependentTether.pc4-probe.bak"
 BACKUP_FORMAT = struct.Struct("<8sIIII32s")
 BACKUP_TAG = b"JC2ITAB1"
 

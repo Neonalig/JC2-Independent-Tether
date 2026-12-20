@@ -1,7 +1,6 @@
 {
-  "package": "JC2IndependentTether",
   "requires": {
-    "JC2 Asset Composition": ">=0.7.6"
+    "Asset Composition": ">=0.27.3"
   },
   "category": "Grappling Hook",
   "description": "Connect, retract and release tethers. Switch weapons during grapple reels.",

@@ -211,7 +211,7 @@ void LoadSettings()
     const size_t capacity = ARRAYSIZE(path) - (filename - path);
     const auto config = jc2::SettingsFile(std::filesystem::path(path).parent_path(), "jc2.independent-tether", L"JC2IndependentTether.ini");
     settingsPath = config;
-    if (wcscpy_s(filename, capacity, L"JC2IndependentTether.log") == 0)
+    if (wcscpy_s(filename, capacity, L"IndependentTether.log") == 0)
         tetherLog.Begin(path, jc2::logging::Enabled(config.c_str(), L"Tether"));
     ReadLiveSettings(config.c_str());
 }
@@ -1245,7 +1245,7 @@ bool FlightKeepsPivot(HMODULE module, const char* name, const jc2::Player& playe
 
 bool WingsuitKeepsPivot(const jc2::Player& player, const void* wire)
 {
-    return FlightKeepsPivot(GetModuleHandleW(L"JC2Wingsuit.asi"), "JC2WingsuitKeepsGrapplePivot", player, wire);
+    return FlightKeepsPivot(GetModuleHandleW(L"Wingsuit.asi"), "JC2WingsuitKeepsGrapplePivot", player, wire);
 }
 
 void __fastcall AnimationEvent(void* observer, void*, const void* event, const void* context)
@@ -1561,7 +1561,7 @@ void ReplayHookHit(const jc2::Player& player)
         wallReelStarted.store(0);
         return;
     }
-    const auto parachute = GetModuleHandleW(L"JC2ParachuteMomentumFix.asi");
+    const auto parachute = GetModuleHandleW(L"ParachuteImprovements.asi");
     if (WingsuitKeepsPivot(player, wire) ||
         FlightKeepsPivot(parachute, "JC2WingsuitKeepsGrapplePivot", player, wire))
     {
@@ -1636,7 +1636,7 @@ bool DispatchHookEvent(void* layer, const void* event, void* next)
                 GetCurrentThreadId() == static_cast<DWORD>(InterlockedCompareExchange(&gameThread, 0, 0)))
             {
                 const auto player = LocalPlayer();
-                const auto parachute = GetModuleHandleW(L"JC2ParachuteMomentumFix.asi");
+                const auto parachute = GetModuleHandleW(L"ParachuteImprovements.asi");
                 if (player.device == grappleImpactDevice && player.character == grappleOwner.load() &&
                     !WingsuitKeepsPivot(player, wire) &&
                     !FlightKeepsPivot(parachute, "JC2WingsuitKeepsGrapplePivot", player, wire) &&
@@ -1882,7 +1882,7 @@ struct ReelDrop
         if (IsReeling(state))
             return;
         owner = nullptr;
-        const auto falling = GetModuleHandleW(L"JC2FallingControl.asi");
+        const auto falling = GetModuleHandleW(L"FallingControl.asi");
         using Resume = void(__cdecl*)(const void*);
         const auto resume = falling ? reinterpret_cast<Resume>(GetProcAddress(falling, "JC2ResumeReelFall")) : nullptr;
         char message[128];

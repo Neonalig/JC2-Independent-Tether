@@ -1,4 +1,4 @@
-# JC2 Independent Tether
+# Independent Tether
 
 ![Independent Tether](artwork/cover.png)
 

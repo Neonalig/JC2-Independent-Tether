@@ -5,8 +5,8 @@ Install Asset Composition 0.11.0 or later. Open **Mods** in the main or pause me
 Requires Just Cause 2 for Steam, Win32 executable 1.0.0.2, and a Win32 ASI loader that calls `InitializeASI`. Requires Asset Composition 0.11.0 or later.
 
 1. Exit Just Cause 2.
-2. Install and enable JC2 Asset Composition.
-3. Install the ZIP in Vortex or extract the game files beside `JustCause2.exe`. Include `JC2AssetComposition/mods/independent-tether.jc2mod.json` for manual installs. Back up your existing `JC2IndependentTether.ini` to preserve custom settings.
+2. Install and enable Asset Composition.
+3. Install the ZIP in Vortex or extract the game files beside `JustCause2.exe`. Include `AssetComposition/mods/independent-tether.jc2mod.json` for manual installs. Back up your existing `JC2IndependentTether.ini` to preserve custom settings.
 4. If you are upgrading from an older Tether release, remove the loose frontend and keyboard-map files installed by Tether. See Compatibility below.
 5. Start the game. Check for both tether actions under **Settings > Controls > Key Mapping > General**.
 
@@ -34,7 +34,7 @@ Change these in the Mods menu. Saved changes apply on resume, or once Rico finis
 | `InitialTug` | `1` | Set to `0` to skip the initial pull on vehicles, props and other destructibles. Manual retraction still works. |
 | `StatueTug` | `0` | Baby Panay statues only. Choose Require Retraction (`0`) or Tug on Attach (`1`). Statues tug on attachment when retraction is disabled. |
 | `StructurePull` | `0` | Set to `1` to let a full retraction pull destroy fixed structures such as broadcast towers. |
-| `Logging` | `0` | Set to `1` to create `JC2IndependentTether.log` on the next launch. |
+| `Logging` | `0` | Set to `1` to create `IndependentTether.log` on the next launch. |
 
 Existing profiles keep their bindings. The defaults use **V** and **B** if the keys are free. If either key is taken, use Asset Composition to bind the action in **General**.
 
@@ -48,9 +48,9 @@ Use Wingsuit 1.0.5 or newer for Cancel Reel during wingsuit grapples. Air Brake 
 
 If UI Tweaks is installed, update both mods together. With UI Tweaks 0.1.10 Preview, disable `ReelWeapons` in `JC2UITweaks.ini` to avoid overlapping selectors. With UI Tweaks 0.1.9 or earlier, disable `ReelBuffer` to prevent buffered inputs from replaying.
 
-The manifest at `JC2AssetComposition/mods/independent-tether.jc2mod.json` adds both rows and their default bindings at runtime. Use the same game-relative paths when installing through a mod manager. The reel audio comes from the installed Steam archive.
+The manifest at `AssetComposition/mods/independent-tether.jc2mod.json` adds both rows and their default bindings at runtime. Use the same game-relative paths when installing through a mod manager. The reel audio comes from the installed Steam archive.
 
-Older Tether releases installed `dropzone/gui/frontend.blz` and `dropzone/Settings/keymap_keyboard.bin`. Some previews used `frontend.bl` or `frontend.agui`. Remove the copies installed by Tether. Keep other mods' overrides installed. Asset Composition can use supported full-file overrides as the base and logs unsupported layouts in `JC2AssetComposition.log`. The standalone 2.0.8 package uses loose overrides if you play without the framework.
+Older Tether releases installed `dropzone/gui/frontend.blz` and `dropzone/Settings/keymap_keyboard.bin`. Some previews used `frontend.bl` or `frontend.agui`. Remove the copies installed by Tether. Keep other mods' overrides installed. Asset Composition can use supported full-file overrides as the base and logs unsupported layouts in `AssetComposition.log`. The standalone 2.0.8 package uses loose overrides if you play without the framework.
 
 # Playtest
 
@@ -97,10 +97,10 @@ Load a save from the main menu. If diagnostics are enabled, check that the log r
 
 30. Open the pause menu mid-reel, toggle Cancel Reel and Reel Weapons, save and resume. Check that the reel finishes normally and the new settings apply after it. With Diagnostic Logging on, the log reports `Applied saved settings`.
 
-31. Enable Diagnostic Logging in the Mods menu mid-session and check that `JC2IndependentTether.log` starts recording without a restart.
+31. Enable Diagnostic Logging in the Mods menu mid-session and check that `IndependentTether.log` starts recording without a restart.
 
 With diagnostics enabled, copy the log before restarting. The next launch with logging enabled rewrites it.
 
-To remove the mod, exit the game and remove `JC2IndependentTether.asi`, `JC2IndependentTether.ini`, and `JC2AssetComposition/mods/independent-tether.jc2mod.json`.
+To remove the mod, exit the game and remove `IndependentTether.asi`, `JC2IndependentTether.ini`, and `AssetComposition/mods/independent-tether.jc2mod.json`.
 
-Statue locations adapted from [JC2MapViewer 0.3.6](https://github.com/KarboniteKream/JC2MapViewer/tree/2829f03820fef5a613d9edb61419704f4c6d75a6/JC2Save), copyright 2010 DerPlaya78 and contributors. Coordinates converted to world space. LGPL 2.1 or later. See `JC2IndependentTether-MapViewer-License.txt`.
+Statue locations adapted from [JC2MapViewer 0.3.6](https://github.com/KarboniteKream/JC2MapViewer/tree/2829f03820fef5a613d9edb61419704f4c6d75a6/JC2Save), copyright 2010 DerPlaya78 and contributors. Coordinates converted to world space. LGPL 2.1 or later. See `IndependentTether-MapViewer-License.txt`.

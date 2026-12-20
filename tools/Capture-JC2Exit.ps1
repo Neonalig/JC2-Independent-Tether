@@ -43,7 +43,7 @@ try {
     $process.Dispose()
 }
 
-foreach ($filename in 'JC2IndependentTether.log', 'JC2AdvancedConfigurator.log') {
+foreach ($filename in 'IndependentTether.log', 'JC2AdvancedConfigurator.log') {
     $log = Join-Path $gameFolder $filename
     if (Test-Path -LiteralPath $log) {
         Copy-Item -LiteralPath $log -Destination $capture

@@ -4,7 +4,7 @@
   "name": "Independent Tether",
   "section": "Tether",
   "legacy": "JC2IndependentTether.ini",
-  "asi": "JC2IndependentTether.asi",
+  "asi": "IndependentTether.asi",
   "frameworkVersion": "0.11.0",
   "settings": [
     {"key":"Retraction","label":"Retract Tether","default":"1","description":"Pull the two attached anchors together using the rebindable Retract Tether action, B by default.","group":"Tether Controls","choices":[{"value":"1","label":"Enabled","chip":"Recommended","description":"Hold the action to shorten the tether. Pulling against obstacles can snap it."},{"value":"0","label":"Disabled","chip":"Vanilla","description":"Keep fixed-length tethers. Statues tug on attachment."}],"apply":"resume"},
