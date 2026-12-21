@@ -99,6 +99,8 @@ Load a save from the main menu. If diagnostics are enabled, check that the log r
 
 31. Enable Diagnostic Logging in the Mods menu mid-session and check that `IndependentTether.log` starts recording without a restart.
 
+32. Rebind Release Tether, Retract Tether and Crouch, then resume play. Check that the new bindings take effect within half a second.
+
 With diagnostics enabled, copy the log before restarting. The next launch with logging enabled rewrites it.
 
 To remove the mod, exit the game and remove `IndependentTether.asi`, `JC2IndependentTether.ini`, and `AssetComposition/mods/independent-tether.jc2mod.json`.
