@@ -218,9 +218,36 @@ void LoadSettings()
 
 const jc2::ControlsV2* controls{};
 
-bool InteractionUsesTetherKey(unsigned action)
+/// <summary>A key binding read from the current profile at most twice a second.</summary>
+/// <remarks>Player controller thread only. Key Mapping changes only from menus.</remarks>
+struct CachedKey
 {
-    return controls->occupied(controls->boundKey(action, jc2::unbound), nullptr);
+    unsigned action;
+    unsigned fallback;
+    unsigned key{jc2::unbound};
+    ULONGLONG readAt{};
+    bool read{};
+
+    unsigned Get()
+    {
+        const auto now = GetTickCount64();
+        if (!read || now - readAt >= 500)
+        {
+            key = controls->boundKey(action, fallback);
+            readAt = now;
+            read = true;
+        }
+        return key;
+    }
+};
+
+CachedKey retractKey{kRetractTetherAction, jc2::unbound};
+CachedKey releaseKey{kReleaseTetherAction, jc2::unbound};
+CachedKey cancelKey{kCancelReel.action, kCancelReel.defaultKey};
+
+bool InteractionUsesTetherKey(CachedKey& binding)
+{
+    return controls->occupied(binding.Get(), nullptr);
 }
 
 void LogOnce(Trace trace, const char* message)
@@ -1719,7 +1746,7 @@ void SampleReelCancel(void* input)
         foregroundProcess != GetCurrentProcessId())
         return;
 
-    cancelReelKey = controls->boundKey(kCancelReel.action, kCancelReel.defaultKey);
+    cancelReelKey = cancelKey.Get();
     cancelReelPressed = InputPhase(input, kCrouchAction) == 2 || (cancelReelKey == kLeftControlKey && pressed);
 }
 
@@ -2391,6 +2418,7 @@ void __fastcall UpdateAim(void* controller, void*)
 
     if (InterlockedCompareExchange(&gameplayInstall, 0, 0) != 2)
     {
+        const jc2::HandlerScope next("IndependentTether::NextAim");
         nativeAim(controller);
         return;
     }
@@ -2414,7 +2442,7 @@ void __fastcall UpdateAim(void* controller, void*)
                 SampleReelCancel(input);
         }
         const bool detachPressed = InputPhase(input, kReleaseTetherAction) == 2;
-        const bool releaseBlocked = detachPressed && InteractionUsesTetherKey(kReleaseTetherAction);
+        const bool releaseBlocked = detachPressed && InteractionUsesTetherKey(releaseKey);
         if (releaseBlocked)
             LogOnce(ReleaseInteraction, "A native HUD interaction took priority over Release Tether.\r\n");
         else if (detachPressed)
@@ -2423,7 +2451,7 @@ void __fastcall UpdateAim(void* controller, void*)
         {
             const auto phase = InputPhase(input, kRetractTetherAction);
             const bool retractHeld = phase == 2 || phase == 3;
-            const bool retractBlocked = retractHeld && InteractionUsesTetherKey(kRetractTetherAction);
+            const bool retractBlocked = retractHeld && InteractionUsesTetherKey(retractKey);
             if (retractBlocked)
                 LogOnce(RetractInteraction, "A native HUD interaction took priority over Retract Tether.\r\n");
             SelectRetraction(player, (!detachPressed || releaseBlocked) && retractHeld && !retractBlocked);
@@ -2470,10 +2498,19 @@ void __fastcall UpdateAim(void* controller, void*)
     const WireScope scope(player, owner, ScopeKind::Aim);
     if (cancelReelEnabled && scope.Acquired() && !localImpactRunning.load() &&
         GetCurrentThreadId() == static_cast<DWORD>(InterlockedCompareExchange(&gameThread, 0, 0)))
+    {
+        const jc2::HandlerScope cancel("IndependentTether::ReelCancel");
         UpdateNativeReelCancel(player);
-    nativeAim(controller);
+    }
+    {
+        const jc2::HandlerScope next("IndependentTether::NextAim");
+        nativeAim(controller);
+    }
     if (player.device && owner == player.character)
+    {
+        const jc2::HandlerScope preview("IndependentTether::WirePreview");
         UpdateWirePreview(player);
+    }
 }
 
 
