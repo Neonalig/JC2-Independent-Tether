@@ -13,6 +13,30 @@ inline bool DestroyedAnchor(unsigned destroyed, float maximum, float health)
     return destroyed == 1 && std::isfinite(maximum) && maximum > 0 && std::isfinite(health) && health <= 0;
 }
 
+/// <summary>Tracks damage separately at each end of the completed tether.</summary>
+struct AnchorDamage
+{
+    const void* wire{};
+    const void* endpoints{};
+    unsigned generation{};
+    bool intact[2]{};
+    bool reported[2]{};
+
+    void Select(const void* pair, const void* first, unsigned serial)
+    {
+        if (wire != pair || endpoints != first || generation != serial)
+            *this = {pair, first, serial};
+    }
+
+    bool Broken(unsigned end, bool destroyed)
+    {
+        // Detached parts can still point to their destroyed parent when the hook lands.
+        if (!destroyed)
+            intact[end] = true;
+        return destroyed && intact[end];
+    }
+};
+
 struct StatuePull
 {
     const void* wire;

@@ -4,6 +4,25 @@
 int main()
 {
     int wire{}, endpoint{}, component{}, link{}, other{};
+    jc2::AnchorDamage damage;
+    for (unsigned head = 0; head < 2; ++head)
+    {
+        const unsigned vehicle = 1 - head;
+        for (unsigned tick = 0; tick < 600; ++tick)
+        {
+            damage.Select(&wire, &endpoint, head);
+            if (damage.Broken(head, true) || damage.Broken(vehicle, false))
+                return 40;
+        }
+        if (!damage.Broken(vehicle, true))
+            return 41;
+    }
+    damage.Select(&other, &endpoint, 1);
+    if (damage.Broken(0, true) || damage.Broken(0, false) || !damage.Broken(0, true))
+        return 42;
+    damage.Select(&other, &component, 1);
+    if (damage.Broken(0, true))
+        return 43;
     const jc2::StatuePull request{&wire, &endpoint, &component, &link, 0xfffffff0u, 4000};
     if (!request.Matches(&wire, &endpoint, &component, &link, 10) ||
         request.Matches(&other, &endpoint, &component, &link, 10) ||

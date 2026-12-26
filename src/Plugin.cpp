@@ -88,6 +88,8 @@ volatile LONG gameplayInstall;
 volatile LONG timingInstall;
 volatile LONG gameThread;
 SRWLOCK wireLock = SRWLOCK_INIT;
+std::atomic<unsigned> pairGeneration{};
+jc2::AnchorDamage anchorDamage;
 thread_local bool scoped;
 void* nextAim;
 void* nextCanFire;
@@ -929,7 +931,21 @@ const BYTE* PropLink(const BYTE* component)
     return Field<const void*>(link, 4) ? link : component + 0x14;
 }
 
-bool CheckRigidProp(const jc2::Wire* wire, const std::byte* endpoint, const BYTE* component, jc2::StatuePull pull)
+bool AnchorBroke(unsigned end, bool destroyed, const char* reason)
+{
+    const bool broken = anchorDamage.Broken(end, destroyed);
+    if (destroyed && !broken && !anchorDamage.reported[end] && tetherLog.Enabled())
+    {
+        anchorDamage.reported[end] = true;
+        char message[160];
+        std::snprintf(message, sizeof(message), "Kept anchor %u. %s at attachment.\r\n", end + 1, reason);
+        Log(message);
+    }
+    return broken;
+}
+
+bool CheckRigidProp(const jc2::Wire* wire, const std::byte* endpoint, const BYTE* component, jc2::StatuePull pull,
+                    unsigned end)
 {
     const auto* link = PropLink(component);
     const bool linked = link != component + 0x14;
@@ -938,18 +954,20 @@ bool CheckRigidProp(const jc2::Wire* wire, const std::byte* endpoint, const BYTE
     // Pin the weak damage link across the destruction callbacks.
     SharedRef shared{};
     LockLink(link, shared);
-    bool destroyed = linked && !shared.control;
+    bool destroyed = linked && !shared.control && AnchorBroke(end, true, "The damage link had expired");
     __try
     {
         const bool requested = pull.Matches(wire, endpoint, component, shared.control, GetTickCount());
         const auto* owner = shared.owner ? (linked ? shared.owner : shared.owner - 4) : nullptr;
         if (owner && IsDamageReceiver(owner))
         {
+            if (requested)
+                anchorDamage.Broken(end, DestroyedOwner(owner));
             if (requested && pull.statue)
                 StartFall(component, link, linked);
             else if (requested)
                 DestroyReceiver(component - 4, owner, "structure");
-            destroyed = DestroyedOwner(owner);
+            destroyed = AnchorBroke(end, DestroyedOwner(owner), "The parent was already destroyed");
         }
         else if (requested && tetherLog.Enabled())
         {
@@ -966,7 +984,7 @@ bool CheckRigidProp(const jc2::Wire* wire, const std::byte* endpoint, const BYTE
     return destroyed;
 }
 
-bool DestroyedEndpoint(const jc2::Wire* wire, const std::byte* endpoint, jc2::StatuePull pull)
+bool DestroyedEndpoint(const jc2::Wire* wire, const std::byte* endpoint, jc2::StatuePull pull, unsigned end)
 {
     __try
     {
@@ -974,9 +992,10 @@ bool DestroyedEndpoint(const jc2::Wire* wire, const std::byte* endpoint, jc2::St
         if (!component)
             return false;
         if (IsRigidProp(component))
-            return CheckRigidProp(wire, endpoint, component, pull);
+            return CheckRigidProp(wire, endpoint, component, pull, end);
         // Characters and vehicles inherit CDamageable, separate from CDamageableObject.
-        return IsGameClass(component, 0x6945c0) && DestroyedOwner(component - 4);
+        return IsGameClass(component, 0x6945c0) &&
+               AnchorBroke(end, DestroyedOwner(component - 4), "The object was already destroyed");
     }
     __except (jc2::AccessFault(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
     {
@@ -2278,8 +2297,10 @@ void ProcessHookContact(void* hook, const void* hit, const void* object, NativeC
         dualShotWire.compare_exchange_strong(expected, nullptr);
         wallShotAction.store(nullptr);
     }
-    const bool completed = (trace || statuePair) && before && !after.wire &&
+    const bool completed = local && before && !after.wire &&
                            IsCompletedPair(ReadWireList(player.device), before);
+    if (completed)
+        ++pairGeneration;
     if (completed && statuePair)
     {
         Log(tug ? "Tugging the statue on attachment.\r\n" : "The statue is waiting for manual retraction.\r\n");
@@ -2468,13 +2489,14 @@ void __fastcall UpdateAim(void* controller, void*)
             {
                 const auto* wire = node->wire;
                 const auto* first = wire->endpointsBegin;
+                anchorDamage.Select(wire, first, pairGeneration.load());
                 AcquireSRWLockExclusive(&statueLock);
                 const jc2::StatuePull pulls[]{statuePulls[0], statuePulls[1]};
                 statuePulls[0] = statuePulls[1] = {};
                 ReleaseSRWLockExclusive(&statueLock);
-                const std::byte* destroyed = !manual && DestroyedEndpoint(wire, first, pulls[0]) ? first : nullptr;
+                const std::byte* destroyed = !manual && DestroyedEndpoint(wire, first, pulls[0], 0) ? first : nullptr;
                 if (!manual && IsCompletedPair(ReadWireList(player.device), wire) && wire->endpointsBegin == first &&
-                    DestroyedEndpoint(wire, first + jc2::kEndpointSize, pulls[1]) && !destroyed)
+                    DestroyedEndpoint(wire, first + jc2::kEndpointSize, pulls[1], 1) && !destroyed)
                     destroyed = first + jc2::kEndpointSize;
                 Point snapAt = Field<Point>(owner, 0x18c);
                 if (destroyed && wire->IsLivePair() && wire->endpointsBegin == first)
@@ -2484,7 +2506,9 @@ void __fastcall UpdateAim(void* controller, void*)
                     node->wire == wire && wire->endpointsBegin == first &&
                     jc2::PausePair(current, Address(kWireVtable)).wire)
                 {
-                    Log(manual ? "Released the completed tether.\r\n" : "Released the tether after anchor destruction.\r\n");
+                    Log(manual ? "Released the completed tether.\r\n" : destroyed == first ?
+                        "Released the tether after the first anchor broke.\r\n" :
+                        "Released the tether after the second anchor broke.\r\n");
                     // Stock plays the dual-hook detach when a tether breaks. A destroyed anchor breaks it here instead.
                     if (destroyed)
                         Log(jc2::PlayRetractionAudio(TetherSoundSystem(), snapAt, -1.0f, true, &Log)
@@ -2492,6 +2516,8 @@ void __fastcall UpdateAim(void* controller, void*)
                             : "Could not play the tether snap at the destroyed anchor.\r\n");
                 }
             }
+            else
+                anchorDamage = {};
             ReleaseSRWLockExclusive(&wireLock);
         }
     }
