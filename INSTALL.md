@@ -1,6 +1,6 @@
 # Install
 
-Install Asset Composition 0.11.0 or later. Open **Mods** in the main or pause menu, choose this mod, accept changes and restart JC2. For manual installation, extract the game files beside JustCause2.exe, skipping the fomod folder. Settings are saved per profile.
+Install [Asset Composition](https://github.com/Neonalig/JC2-Asset-Composition) 0.11.0 or later. Open **Mods** in the main or pause menu, choose this mod, accept changes and restart JC2. For manual installation, extract the game files beside JustCause2.exe, skipping the fomod folder. Settings are saved per profile.
 
 Requires Just Cause 2 for Steam, Win32 executable 1.0.0.2, and a Win32 ASI loader that calls `InitializeASI`. Requires Asset Composition 0.11.0 or later.
 
@@ -42,11 +42,11 @@ When a native HUD interaction uses the same key, the interaction takes priority.
 
 # Compatibility
 
-Use Independent Tether 2.0.13 or newer with the standalone Wingsuit to keep fixed grapples attached through flight. Parachute Improvements retains its existing Tether integration, supported from Tether 2.0.12.
+Use Independent Tether 2.0.13 or newer with the standalone [Wingsuit](https://github.com/Neonalig/JC2-Wingsuit) to keep fixed grapples attached through flight. [Parachute Improvements](https://github.com/Neonalig/JC2-Parachute-Improvements) retains its existing Tether integration, supported from Tether 2.0.12.
 
 Use Wingsuit 1.0.5 or newer for Cancel Reel during wingsuit grapples. Air Brake also releases a wingsuit grapple.
 
-If UI Tweaks is installed, update both mods together. With UI Tweaks 0.1.10 Preview, disable `ReelWeapons` in `JC2UITweaks.ini` to avoid overlapping selectors. With UI Tweaks 0.1.9 or earlier, disable `ReelBuffer` to prevent buffered inputs from replaying.
+If [UI Tweaks](https://github.com/Neonalig/JC2-UI-Tweaks) is installed, update both mods together. With UI Tweaks 0.1.10 Preview, disable `ReelWeapons` in `JC2UITweaks.ini` to avoid overlapping selectors. With UI Tweaks 0.1.9 or earlier, disable `ReelBuffer` to prevent buffered inputs from replaying.
 
 The manifest at `AssetComposition/mods/independent-tether.jc2mod.json` adds both rows and their default bindings at runtime. Use the same game-relative paths when installing through a mod manager. The reel audio comes from the installed Steam archive.
 
@@ -74,7 +74,7 @@ Load a save from the main menu. If diagnostics are enabled, check that the log r
 16. Start a regular grapple reel with a completed tether active. Check that Left Ctrl releases Rico's grapple and the completed tether stays connected. Repeat with a moving target and while reeling from a wall.
 17. Cancel while the parachute is pulling Rico toward an anchor, then repeat after pressing Reel In. With Parachute Improvements, repeat with Rope Swing enabled.
 18. Install Wingsuit 1.0.5 or newer. Grapple a fixed anchor during flight and cancel the reel. Check that the wingsuit stays deployed and the cable stays detached.
-19. With Falling Control 1.0.3 or newer and Speed Based Entry enabled, cancel a roof grapple. Check for an upright drop and normal landing.
+19. With [Falling Control](https://github.com/Neonalig/JC2-Falling-Control) 1.0.3 or newer and Speed Based Entry enabled, cancel a roof grapple. Check for an upright drop and normal landing.
 20. Rebind Crouch. Check that Cancel Reel shows the new key and clears on release. Disable Cancel Reel in the Mods menu without restarting and check that the mod's reel cancel and prompt are disabled.
 
 21. Hang under a flying helicopter and tap Grapple at the ground. Check that Rico reels toward the ground. Repeat with a completed tether and check that the tether survives.
